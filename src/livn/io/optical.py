@@ -159,6 +159,26 @@ class LightArray(_Light):
         )
 
 
+def _validate_power_curve(
+    power_curve: Sequence[Sequence[float]],
+) -> tuple[tuple[float, float], ...]:
+    arr = _np.asarray(power_curve, dtype=float)
+    if arr.ndim != 2 or arr.shape[1] != 2 or arr.shape[0] < 2:
+        raise ValueError(
+            "power_curve must be a sequence of at least two (level, irradiance) pairs"
+        )
+    if not _np.all(_np.isfinite(arr)):
+        raise ValueError("power_curve values must be finite")
+    levels, irradiances = arr[:, 0], arr[:, 1]
+    if levels[0] < 0.0 or levels[-1] > 1.0 or not _np.all(_np.diff(levels) > 0.0):
+        raise ValueError("power_curve levels must be strictly increasing within [0, 1]")
+    if _np.any(irradiances < 0.0) or not _np.all(_np.diff(irradiances) >= 0.0):
+        raise ValueError(
+            "power_curve irradiances must be non-negative and non-decreasing"
+        )
+    return tuple((float(x), float(y)) for x, y in arr)
+
+
 class PatternedLight(_Light):
     """Spots of light projected onto a monolayer."""
 
@@ -168,10 +188,11 @@ class PatternedLight(_Light):
     def __init__(
         self,
         spots: Float[Array, "n_spots ixyr=4"],
-        irradiance: float = 1.0,
+        irradiance: float | None = None,
         wavelength: float = 470.0,
         medium=None,
         labels: Sequence[str] | None = None,
+        power_curve: Sequence[Sequence[float]] | None = None,
     ):
         spots = _np.asarray(spots, dtype=float).reshape(-1, 4)
         if _np.any(spots[:, 3] <= 0.0):
@@ -181,7 +202,15 @@ class PatternedLight(_Light):
         if labels is not None and len(labels) != len(spots):
             raise ValueError(f"{len(labels)} labels for {len(spots)} spots")
         self.spots = np.array(spots)
-        self.irradiance = float(irradiance)
+        self.power_curve = (
+            None if power_curve is None else _validate_power_curve(power_curve)
+        )
+        if irradiance is None:
+            self.irradiance = (
+                1.0 if self.power_curve is None else self.power_curve[-1][1]
+            )
+        else:
+            self.irradiance = float(irradiance)
         self.wavelength = float(wavelength)
         self.labels = None if labels is None else [str(label) for label in labels]
         self.medium = (
@@ -234,13 +263,40 @@ class PatternedLight(_Light):
         return cls(spots, **kwargs)
 
     def serialize(self) -> dict:
-        return {
+        out = {
             "spots": _np.asarray(self.spots).tolist(),
             "irradiance": self.irradiance,
             "wavelength": self.wavelength,
             "medium": self.medium.serialize(),
             "labels": self.labels,
         }
+        if self.power_curve is not None:
+            out["power_curve"] = [list(p) for p in self.power_curve]
+        return out
+
+    def command_irradiance(self, levels):
+        """Spot irradiance (mW/mm^2) for normalized command levels in [0, 1]."""
+        levels = np.asarray(levels, dtype=np.result_type(float))
+        if self.power_curve is None:
+            return levels * self.irradiance
+        xs = np.asarray([p[0] for p in self.power_curve], dtype=levels.dtype)
+        ys = np.asarray([p[1] for p in self.power_curve], dtype=levels.dtype)
+        return np.interp(np.clip(levels, 0.0, 1.0), xs, ys)
+
+    def cell_stimulus(
+        self,
+        neuron_coordinates: Float[Array, "n_coords ixyz=4"],
+        channel_inputs: Float[Array, "batch timestep n_channels"],
+        dt: float = 0.1,
+    ):
+        if self.power_curve is not None:
+            if self.irradiance > 0.0:
+                channel_inputs = (
+                    self.command_irradiance(channel_inputs) / self.irradiance
+                )
+            else:
+                channel_inputs = np.zeros_like(channel_inputs)
+        return super().cell_stimulus(neuron_coordinates, channel_inputs, dt=dt)
 
     @property
     def num_channels(self) -> int:

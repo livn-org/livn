@@ -3716,24 +3716,25 @@ class RsfRecording:
         """The frame each device tick falls on, float64: ``anchor.frame + (tick -
         anchor.tick) / r`` for the last anchor at or before the tick. NaN for a tick before
         the first anchor, one in a gap (past the frames its anchor governs) and one past the
-        last frame."""
+        last frame. Anchors whose tick steps backwards (earlier than a preceding anchor's
+        tick) are ignored so a minor clock glitch does not make the whole clock unusable."""
         ticks = np.asarray(ticks).astype(np.uint64)
         out = np.full(ticks.shape, np.nan)
         if not len(self._anchor_ticks) or not ticks.size:
             return out
-        if np.any(np.diff(self._anchor_ticks.astype(np.float64)) < 0):
-            raise RSFError(
-                f"{self.path}: the tick anchors go backwards, so a tick names no frame"
-            )
-        k = np.searchsorted(self._anchor_ticks, ticks, side="right") - 1
+        anchor_ticks = self._anchor_ticks
+        anchor_frames = self._anchor_frames
+        if len(anchor_ticks) > 1 and np.any(anchor_ticks[1:] < anchor_ticks[:-1]):
+            keep = anchor_ticks >= np.maximum.accumulate(anchor_ticks)
+            anchor_ticks = anchor_ticks[keep]
+            anchor_frames = anchor_frames[keep]
+        k = np.searchsorted(anchor_ticks, ticks, side="right") - 1
         ok = k >= 0
         delta = np.zeros(ticks.shape, dtype=np.float64)
-        delta[ok] = (ticks[ok] - self._anchor_ticks[k[ok]]).astype(np.float64)
-        frame = np.where(
-            ok, self._anchor_frames[np.maximum(k, 0)] + delta / self._r, np.nan
-        )
+        delta[ok] = (ticks[ok] - anchor_ticks[k[ok]]).astype(np.float64)
+        frame = np.where(ok, anchor_frames[np.maximum(k, 0)] + delta / self._r, np.nan)
         last = np.inf if self._frames is None else self._frames
-        ends = np.append(self._anchor_frames[1:].astype(np.float64), last)
+        ends = np.append(anchor_frames[1:].astype(np.float64), last)
         inside = ok & (frame < ends[np.maximum(k, 0)])
         out[inside] = frame[inside]
         return out
@@ -4262,9 +4263,14 @@ class RsfRecording:
                 continue
             if current["full_scale"].get("units") != out[item]["units"]:
                 continue  # a calibration states the channel's own units
+            value = current["full_scale"]["value"]
+            if value is None:
+                curve = _power_curve(current.get("power_curve"))
+                if curve is not None:
+                    value = curve[-1][1]
             out[item] = {
                 "units": current["full_scale"]["units"],
-                "value": current["full_scale"]["value"],
+                "value": value,
                 "source": "calibration",
                 "measured_at": current["measured_at"],
                 "method": current["method"],
@@ -4313,11 +4319,13 @@ class RsfRecording:
     def stimulus_calibrations(self) -> dict[str, dict]:
         """The current ``stimulus_calibration`` version of each channel that has one (not
         removed), by channel id: ``{"full_scale", "measured_at", "method", "text",
-        "wavelength_nm", "wavelength_basis", "latency_ms", "position", "at", "author"}``,
-        each ``None`` where the version does not say. ``latency_ms`` is how long after the
-        delivered edge the stimulus reaches the sample, stated by the version's measurement.
-        ``position`` is where the version places the channel in the probe frame, ``{"x",
-        "y", "radius", "uncertainty", "basis"}``."""
+        "wavelength_nm", "wavelength_basis", "latency_ms", "position", "power_curve",
+        "at", "author"}``, each ``None`` where the version does not say. ``latency_ms``
+        is how long after the delivered edge the stimulus reaches the sample, stated by
+        the version's measurement. ``position`` is where the version places the channel
+        in the probe frame, ``{"x", "y", "radius", "uncertainty", "basis"}``.
+        ``power_curve`` is an optional piecewise-linear ``[[level, value], ...]`` lookup
+        table mapping normalised ``[0, 1]`` commands to physical units."""
         versions = _read_notes(
             os.path.join(self._documents, "notes"),
             (CALIBRATION,),
@@ -4337,6 +4345,7 @@ class RsfRecording:
                 "wavelength_basis": _string(current.get("wavelength_basis")),
                 "latency_ms": _latency(current.get("latency_ms")),
                 "position": _noted_position(current, self.electrode_map.get("wiring")),
+                "power_curve": _power_curve(current.get("power_curve")),
                 "at": current["at"],
                 "author": current["author"],
             }
@@ -4805,11 +4814,19 @@ class RsfRecording:
                 f"{self.path}: the full scale of {unknown[:5]} is unknown (no calibration), "
                 "so their stimulus is known only relatively; read physical=False"
             )
-        factor = np.asarray(
-            [_livn_scale(c["kind"], scales[c["id"]]["value"]) for c in channels],
-            dtype=np.float64,
-        )
-        return (out * factor).astype(np.float32)
+        calibrations = self.stimulus_calibrations()
+        result = np.empty_like(out, dtype=np.float64)
+        for column, c in enumerate(channels):
+            curve = (calibrations.get(c["id"]) or {}).get("power_curve")
+            if c["kind"] == "light" and curve is not None:
+                xs = np.asarray([p[0] for p in curve], dtype=np.float64)
+                ys = np.asarray([p[1] for p in curve], dtype=np.float64)
+                result[:, column] = np.interp(np.clip(out[:, column], 0.0, 1.0), xs, ys)
+            else:
+                result[:, column] = out[:, column] * _livn_scale(
+                    c["kind"], scales[c["id"]]["value"]
+                )
+        return result.astype(np.float32)
 
     def stimulus_frame(self, record: Mapping | int) -> dict:
         """Which frame a stimulation record's light shapes are in, and how they reach the
@@ -4887,14 +4904,18 @@ class RsfRecording:
         records = {r["index"]: r for r in self.stimulation_records()}
         scales = self.stimulus_full_scales()
         wavelengths = self.stimulus_wavelengths()
+        calibrations = self.stimulus_calibrations()
         noted = self._noted_positions()
         runs: list[list[tuple]] = []
         for channel in channels:
+            curve = (calibrations.get(channel["id"]) or {}).get("power_curve")
+            curve_key = None if curve is None else tuple((p[0], p[1]) for p in curve)
             group = (
                 channel["index"],
                 channel["kind"],
                 wavelengths[channel["id"]]["value"],
                 scales[channel["id"]]["value"],
+                curve_key,
             )
             if runs and runs[-1][0][0] == group:
                 runs[-1].append((group, channel))
@@ -4902,12 +4923,14 @@ class RsfRecording:
                 runs.append([(group, channel)])
         devices = []
         for run in runs:
-            (_, kind, wavelength, scale), _ = run[0]
+            (_, kind, wavelength, scale, curve_key), _ = run[0]
             members = [channel for _, channel in run]
             extra = {} if medium is None else {"medium": medium}
             if kind == "light":
                 if wavelength is not None:
                     extra["wavelength"] = float(wavelength)
+                if curve_key is not None:
+                    extra["power_curve"] = curve_key
                 # what the record states itself; a calibration version's position wins
                 stated = _spot_frame(
                     records[run[0][0][0]],
@@ -5972,6 +5995,32 @@ def _latency(value) -> float | None:
     return float(value)
 
 
+def _power_curve(value) -> list[list[float]] | None:
+    """A calibration's piecewise-linear ``[[level, value], ...]`` curve, or ``None``."""
+    if not isinstance(value, list) or len(value) < 2:
+        return None
+    out: list[list[float]] = []
+    prev_level = -math.inf
+    prev_val = 0.0
+    for point in value:
+        if not isinstance(point, list) or len(point) != 2:
+            return None
+        level, val = point
+        if (
+            not _number(level)
+            or not _number(val)
+            or not math.isfinite(level)
+            or not math.isfinite(val)
+        ):
+            return None
+        level, val = float(level), float(val)
+        if level < 0.0 or level > 1.0 or level <= prev_level or val < prev_val:
+            return None
+        out.append([level, val])
+        prev_level, prev_val = level, val
+    return out
+
+
 def _calibration(version: dict) -> bool:
     scale = version.get("full_scale")
     if (
@@ -5989,6 +6038,7 @@ def _calibration(version: dict) -> bool:
         return (
             _wavelength(version.get("wavelength_nm")) is not None
             or _latency(version.get("latency_ms")) is not None
+            or _power_curve(version.get("power_curve")) is not None
         )
     return _number(value) and value > 0
 

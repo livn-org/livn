@@ -162,6 +162,44 @@ def test_a_device_is_addressed_by_its_position():
         io.set_params({"inputs-0-medium-optical-width": 1.0})
 
 
+def test_patterned_light_power_curve_maps_commands_and_round_trips():
+    curve = [(0.0, 0.0), (0.1, 0.0), (0.25, 2.5), (0.5, 7.0), (1.0, 14.0)]
+    light = PatternedLight([[0, 0.0, 0.0, 80.0]], power_curve=curve)
+    assert light.irradiance == pytest.approx(14.0)
+
+    got = light.command_irradiance([0.0, 0.05, 0.1, 0.175, 0.25, 0.5, 1.0, 1.5])
+    np.testing.assert_allclose(got, [0.0, 0.0, 0.0, 1.25, 2.5, 7.0, 14.0, 14.0])
+
+    coords = np.asarray([[0, 0.0, 0.0, 0.0]], dtype=float)
+    commands = np.asarray([[0.05], [0.1], [0.25], [1.0]], dtype=np.float32)
+    stim = light.cell_stimulus(coords, commands, dt=DT)
+    spot_gain = float(light.cell_induction(coords)[0, 0] / light.irradiance)
+    np.testing.assert_allclose(
+        stim.array[:, 0],
+        np.asarray([0.0, 0.0, 2.5, 14.0]) * spot_gain,
+        rtol=1e-5,
+        atol=1e-6,
+    )
+
+    doc = json.loads(json.dumps(light.serialize()))
+    assert doc["power_curve"] == [list(p) for p in curve]
+    again = PatternedLight(**doc)
+    assert again.serialize() == light.serialize()
+
+    linear = PatternedLight([[0, 0.0, 0.0, 80.0]], irradiance=2.0)
+    assert "power_curve" not in linear.serialize()
+    np.testing.assert_allclose(
+        linear.command_irradiance([0.0, 0.5, 1.0]), [0.0, 1.0, 2.0]
+    )
+
+    with pytest.raises(ValueError, match="at least two"):
+        PatternedLight([[0, 0.0, 0.0, 80.0]], power_curve=[(0.0, 0.0)])
+    with pytest.raises(ValueError, match="strictly increasing"):
+        PatternedLight([[0, 0.0, 0.0, 80.0]], power_curve=[(0.5, 1.0), (0.5, 2.0)])
+    with pytest.raises(ValueError, match="non-decreasing"):
+        PatternedLight([[0, 0.0, 0.0, 80.0]], power_curve=[(0.0, 2.0), (1.0, 1.0)])
+
+
 class _Commands(Policy):
     dt: float = DT
     seed: int = 0

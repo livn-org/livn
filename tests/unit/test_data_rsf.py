@@ -1094,6 +1094,21 @@ def test_ticks_beyond_float_precision_keep_their_differences(physical):
     np.testing.assert_allclose(recording.elapsed([650]), [0.075])
 
 
+def test_frame_at_ignores_backwards_tick_anchors(physical):
+    # a minor backwards tick glitch around frame 510 does not make the clock unusable
+    t0 = 2**62 + 100
+    recording = physical(
+        anchors=[(0, t0), (500, t0 + 500), (510, t0 + 470), (600, t0 + 700)],
+        gaps=[(600, 100)],
+    )
+    ticks = np.asarray(
+        [t0 - 1, t0 + 250, t0 + 550, t0 + 650, t0 + 750, t0 + 1_200], dtype=np.uint64
+    )
+    np.testing.assert_allclose(
+        recording.frame_at(ticks), [np.nan, 250, 550, np.nan, 650, np.nan]
+    )
+
+
 def test_a_gap_cuts_the_frames_and_moves_time(physical):
     # the clock states the jump: frames 0..599, then 100 frames lost, then 600..999
     t0 = 1_000
@@ -2676,6 +2691,63 @@ def test_a_calibration_states_the_latency_of_a_channel(physical, rsf_note):
     at_sample = recording.inputs(0, 0, 400, latency=True)[:, 0]
     np.testing.assert_array_equal(np.flatnonzero(delivered), np.arange(100, 300))
     np.testing.assert_array_equal(np.flatnonzero(at_sample), np.arange(120, 320))
+
+
+def test_calibration_power_curve_maps_physical_inputs_and_stimulus_io(
+    physical, rsf_note
+):
+    rows = [
+        (50, "light/s1", 0.1, 0, 0, "marker"),
+        (100, "light/s1", 0.25, 0, 1, "marker"),
+        (150, "light/s1", 0.5, 0, 2, "marker"),
+        (200, "light/s1", 1.0, 0, 3, "marker"),
+        (250, "light/s1", 0.0, 0, 4, "marker"),
+        (100, "light/s2", 0.5, 0, 5, "marker"),
+        (200, "light/s2", 0.0, 0, 6, "marker"),
+    ]
+    curve = [[0.0, 0.0], [0.1, 0.0], [0.25, 2.44], [0.5, 6.9], [1.0, 13.8]]
+    uid1 = "fedcba9876543210fedcba9876543210"
+    uid2 = "0123456789abcdef0123456789abcdef"
+    v1 = {
+        **rsf_note("light/s1", "2026-10-06T14:22:08.311904Z", "photodiode"),
+        "full_scale": {"units": "mW/mm2", "value": None},
+        "measured_at": "2026-10-06T14:05:00Z",
+        "method": "photodiode power sweep",
+        "power_curve": curve,
+    }
+    v2 = {
+        **rsf_note("light/s2", "2026-10-06T14:22:08.311904Z", "photodiode"),
+        "full_scale": {"units": "mW/mm2", "value": 10.0},
+        "measured_at": "2026-10-06T14:05:00Z",
+        "method": "photodiode full-scale",
+    }
+    notes = {
+        "stimulus_calibration": [
+            (f"20261006T142208.311904Z-{uid1}.json", v1),
+            (f"20261006T142208.311904Z-{uid2}.json", v2),
+        ]
+    }
+    recording = physical(
+        "power_curve", stimulation=[_light_record()], stim_events=rows, notes=notes
+    )
+    calibrations = recording.stimulus_calibrations()
+    assert calibrations["light/s1"]["power_curve"] == curve
+    assert calibrations["light/s2"]["power_curve"] is None
+    assert recording.stimulus_full_scales()["light/s1"]["value"] == pytest.approx(13.8)
+
+    phys = recording.inputs(0, 0, 300, physical=True)
+    np.testing.assert_allclose(
+        phys[[60, 110, 160, 210, 260], 0],
+        [0.0, 2.44, 6.9, 13.8, 0.0],
+        atol=1e-5,
+    )
+    np.testing.assert_allclose(phys[[60, 110, 210], 1], [0.0, 5.0, 0.0], atol=1e-5)
+
+    io = recording.stimulus_io()
+    assert io.devices[0].power_curve == tuple((x, y) for x, y in curve)
+    assert io.devices[0].irradiance == pytest.approx(13.8)
+    assert io.devices[1].power_curve is None
+    assert io.devices[1].irradiance == pytest.approx(10.0)
 
 
 # -- a rig session's geometry: the probe as the IO, and where the spots are --------------
