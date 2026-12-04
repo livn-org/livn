@@ -157,3 +157,60 @@ def test_events_to_mask_jits_batches_and_feeds_the_loss():
     target, _ = _traces(shape=(2, 12, 2))
     loss, g = jax.value_and_grad(lambda p: shape_logmag(p, target, mask))(target + 0.5)
     assert np.isfinite(float(loss)) and bool(jnp.all(jnp.isfinite(g)))
+
+
+def test_causal_filters_tm_depression_and_perron_gradients():
+    from livn.optimization.data import leaky_sum, tm_resource
+    from livn.optimization.losses import bce_nll, tm_depression
+    from livn.optimization.metrics import perron_vector
+
+    counts_np = np.array([0.0, 1.5, 0.0, 2.0, 0.5], dtype=np.float32)
+    h_np = leaky_sum(counts_np, tau=np.array([5.0, 50.0]), dt=1.0)
+    h_jx = leaky_sum(jnp.asarray(counts_np), tau=jnp.asarray([5.0, 50.0]), dt=1.0)
+    np.testing.assert_allclose(np.asarray(h_jx), h_np, rtol=1e-5, atol=1e-5)
+
+    r_np = tm_resource(counts_np, u=0.2, tau=20.0, dt=1.0, scale=1.0)
+    r_jx = tm_resource(
+        jnp.asarray(counts_np),
+        u=jnp.asarray(0.2, jnp.float32),
+        tau=jnp.asarray(20.0, jnp.float32),
+        dt=1.0,
+        scale=1.0,
+    )
+    np.testing.assert_allclose(np.asarray(r_jx), r_np, rtol=1e-5, atol=1e-5)
+    gu, gtau = jax.grad(
+        lambda u, tau: jnp.mean(tm_resource(jnp.asarray(counts_np), u, tau, dt=1.0)),
+        argnums=(0, 1),
+    )(jnp.asarray(0.2, jnp.float32), jnp.asarray(20.0, jnp.float32))
+    assert np.isfinite(float(gu)) and float(gu) < 0.0
+    assert np.isfinite(float(gtau)) and float(gtau) < 0.0
+
+    # analytic TM event-time recurrence
+    spikes = jnp.asarray([[10.0, 50.0, jnp.inf]], jnp.float32)
+    xb, xe = tm_depression(
+        spikes,
+        u=jnp.asarray(0.2, jnp.float32),
+        tau_rec=jnp.asarray(200.0, jnp.float32),
+        t0=0.0,
+        t1=100.0,
+        x0=jnp.asarray(0.5, jnp.float32),
+    )
+    x_10 = 1.0 - 0.5 * np.exp(-10.0 / 200.0)
+    x_50 = 1.0 - (1.0 - x_10 * 0.8) * np.exp(-40.0 / 200.0)
+    x_100 = 1.0 - (1.0 - x_50 * 0.8) * np.exp(-50.0 / 200.0)
+    np.testing.assert_allclose(float(xb[0, 0]), x_10, rtol=1e-5)
+    np.testing.assert_allclose(float(xb[0, 1]), x_50, rtol=1e-5)
+    np.testing.assert_allclose(float(xe[0]), x_100, rtol=1e-5)
+    gx0 = jax.grad(
+        lambda x0: tm_depression(spikes, 0.2, 200.0, 0.0, 100.0, x0=x0)[1][0]
+    )(jnp.asarray(0.5, jnp.float32))
+    assert np.isfinite(float(gx0)) and float(gx0) > 0.0
+
+    # bce_nll & perron_vector
+    loss = bce_nll(jnp.asarray([1.0, -1.0]), jnp.asarray([1.0, 0.0]))
+    assert np.isfinite(float(loss)) and float(loss) < 0.4
+    W = jnp.asarray([[0.0, 2.0, 0.5], [1.5, 0.0, 1.0], [0.2, 0.8, 0.0]], jnp.float32)
+    v = perron_vector(W)
+    np.testing.assert_allclose(float(jnp.linalg.norm(v)), 1.0, atol=1e-5)
+    gW = jax.grad(lambda w: jnp.sum(perron_vector(w) * jnp.arange(3.0)))(W)
+    assert bool(jnp.all(jnp.isfinite(gW))) and float(jnp.linalg.norm(gW)) > 1e-4

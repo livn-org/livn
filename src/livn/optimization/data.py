@@ -24,6 +24,8 @@ __all__ = [
     "Stats",
     "Window",
     "Windows",
+    "leaky_sum",
+    "tm_resource",
     "windows",
 ]
 
@@ -1053,3 +1055,101 @@ def windows(
         windower.unit_ids,
         len(entries) // batch_size,
     )
+
+
+def _is_jax_value(x: Any) -> bool:
+    return type(x).__module__.startswith(("jax", "jaxlib"))
+
+
+def leaky_sum(
+    counts: Any,
+    tau: Any,
+    dt: float = 1.0,
+    *,
+    init: Any = 0.0,
+) -> Any:
+    """Causal first-order leaky sum along axis 0: ``h_t = exp(-dt / tau) * h_{t-1} + x_t``."""
+    dt_f = max(float(dt), 1e-6)
+    if _is_jax_value(counts) or _is_jax_value(tau) or _is_jax_value(init):
+        import jax
+        import jax.numpy as jnp
+
+        x = jnp.maximum(jnp.asarray(counts, dtype=jnp.float32), 0.0)
+        tau_arr = jnp.maximum(jnp.asarray(tau, dtype=jnp.float32), 1e-6)
+        a = jnp.exp(-dt_f / tau_arr)
+        if x.ndim == 1 and tau_arr.ndim >= 1:
+            x_in = x[:, None]
+            h0 = jnp.broadcast_to(jnp.asarray(init, dtype=jnp.float32), tau_arr.shape)
+        else:
+            x_in = x
+            h0 = jnp.broadcast_to(jnp.asarray(init, dtype=jnp.float32), x.shape[1:])
+
+        def body(h, c):
+            h_next = a * h + c
+            return h_next, h_next
+
+        _, out = jax.lax.scan(body, h0, x_in)
+        return out
+
+    x = np.maximum(np.asarray(counts, dtype=np.float64), 0.0)
+    tau_arr = np.maximum(np.asarray(tau, dtype=np.float64), 1e-6)
+    a = np.exp(-dt_f / tau_arr)
+    if x.ndim == 1 and tau_arr.ndim >= 1:
+        x_in = x[:, None]
+        h = np.broadcast_to(np.asarray(init, dtype=np.float64), tau_arr.shape).copy()
+    else:
+        x_in = x
+        h = np.broadcast_to(np.asarray(init, dtype=np.float64), x.shape[1:]).copy()
+    out = np.empty((x.shape[0], *h.shape), dtype=np.float64)
+    for t in range(x.shape[0]):
+        h = a * h + x_in[t]
+        out[t] = h
+    return out
+
+
+def tm_resource(
+    counts: Any,
+    u: Any,
+    tau: Any,
+    dt: float = 1.0,
+    *,
+    scale: float = 1.0,
+    init: Any = 1.0,
+) -> Any:
+    """Causal population Tsodyks-Markram resource along axis 0:
+    ``r_t = (1 - (1 - r_{t-1}) * exp(-dt / tau)) * exp(-u * x_t / scale)``.
+    """
+    dt_f = max(float(dt), 1e-6)
+    sc = max(float(scale), 1e-6)
+    if (
+        _is_jax_value(counts)
+        or _is_jax_value(u)
+        or _is_jax_value(tau)
+        or _is_jax_value(init)
+    ):
+        import jax
+        import jax.numpy as jnp
+
+        x = jnp.maximum(jnp.asarray(counts, dtype=jnp.float32), 0.0)
+        u_arr = jnp.asarray(u, dtype=jnp.float32)
+        tau_arr = jnp.maximum(jnp.asarray(tau, dtype=jnp.float32), 1e-6)
+        e = jnp.exp(-dt_f / tau_arr)
+        r0 = jnp.broadcast_to(jnp.asarray(init, dtype=jnp.float32), x.shape[1:])
+
+        def body(r, c):
+            r_next = (1.0 - (1.0 - r) * e) * jnp.exp(-u_arr * (c / sc))
+            return r_next, r_next
+
+        _, out = jax.lax.scan(body, r0, x)
+        return out
+
+    x = np.maximum(np.asarray(counts, dtype=np.float64), 0.0)
+    u_arr = np.asarray(u, dtype=np.float64)
+    tau_arr = np.maximum(np.asarray(tau, dtype=np.float64), 1e-6)
+    e = np.exp(-dt_f / tau_arr)
+    r = np.broadcast_to(np.asarray(init, dtype=np.float64), x.shape[1:]).copy()
+    out = np.empty((x.shape[0], *r.shape), dtype=np.float64)
+    for t in range(x.shape[0]):
+        r = (1.0 - (1.0 - r) * e) * np.exp(-u_arr * (x[t] / sc))
+        out[t] = r
+    return out

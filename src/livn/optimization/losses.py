@@ -6,6 +6,7 @@ from jaxtyping import Array, Bool, Float, Int
 from livn.models.glif import EXP_CAP
 
 __all__ = [
+    "bce_nll",
     "events_to_mask",
     "intensity",
     "log_intensity",
@@ -14,6 +15,7 @@ __all__ = [
     "shape_logmag",
     "smoothness",
     "spike_nll",
+    "tm_depression",
     "voltage_mse",
 ]
 
@@ -416,3 +418,78 @@ def events_to_mask(
     flat = events.reshape(-1, *events.shape[-2:])
     out = jax.vmap(one)(flat)
     return out.reshape(*events.shape[:-2], T, C)
+
+
+def _affine_scan_last(factor, add):
+    def compose(left, right):
+        return left[0] * right[0], left[1] * right[0] + right[1]
+
+    return jax.lax.associative_scan(compose, (factor, add), axis=-1)[1]
+
+
+def tm_depression(
+    spikes: Float[Array, "*batch spike"],
+    u: Float[Array, "..."] | float,
+    tau_rec: Float[Array, "..."] | float,
+    t0: float,
+    t1: float,
+    x0: Float[Array, "..."] | float = 1.0,
+) -> tuple[Float[Array, "*batch spike"], Float[Array, "*batch"]]:
+    """Exact differentiable Tsodyks-Markram synaptic resource ``x`` before each spike
+    in ``(t0, t1]`` and at ``t1`` via an associative scan.
+
+    Args:
+        spikes: ``(..., k)`` sorted spike times in ms (valid spikes first, ``inf``-padded)
+        u: release fraction per spike in ``[0, 1)``, scalar or broadcastable to ``spikes.shape[:-1]``
+        tau_rec: recovery time constant, scalar or broadcastable to ``spikes.shape[:-1]``
+        t0: window start time
+        t1: window end time
+        x0: initial resource at ``t0`` (default ``1.0``), broadcastable to ``spikes.shape[:-1]``
+
+    Returns:
+        ``(x_before, x_end)`` where ``x_before`` has shape ``spikes.shape`` (0 at invalid slots)
+        and ``x_end`` has shape ``spikes.shape[:-1]``.
+    """
+    sp = jnp.asarray(spikes)
+    lead = sp.shape[:-1]
+    u_arr = jnp.broadcast_to(jnp.asarray(u, dtype=sp.dtype), lead)
+    tau_arr = jnp.maximum(
+        jnp.broadcast_to(jnp.asarray(tau_rec, dtype=sp.dtype), lead), 1e-6
+    )
+    x0_arr = jnp.broadcast_to(jnp.asarray(x0, dtype=sp.dtype), lead)
+
+    valid = (sp > t0) & (sp <= t1)
+    s = jnp.where(valid, sp, t1)
+    prev = jnp.concatenate([jnp.full_like(s[..., :1], t0), s[..., :-1]], axis=-1)
+    e = jnp.exp(-(s - prev) / tau_arr[..., None])
+    first = jnp.arange(s.shape[-1]) == 0
+    factor = jnp.where(first, 1.0, 1.0 - u_arr[..., None]) * e
+    add = 1.0 - e
+    add = add.at[..., 0].add(e[..., 0] * x0_arr)
+    factor = factor.at[..., 0].set(0.0)
+    x_before = _affine_scan_last(factor, add)
+    x_before = jnp.where(valid, x_before, 0.0)
+
+    count = jnp.sum(valid, axis=-1)
+    at = jnp.maximum(count - 1, 0)[..., None]
+    last = jnp.take_along_axis(x_before, at, axis=-1)[..., 0]
+    t_last = jnp.take_along_axis(s, at, axis=-1)[..., 0]
+    after = jnp.where(count > 0, last * (1.0 - u_arr), x0_arr)
+    t_last = jnp.where(count > 0, t_last, t0)
+    x_end = 1.0 - (1.0 - after) * jnp.exp(-(t1 - t_last) / tau_arr)
+    return x_before, x_end
+
+
+def bce_nll(
+    logits: Float[Array, "..."],
+    targets: Float[Array, "..."],
+    mask: Bool[Array, "..."] | None = None,
+) -> Float[Array, ""]:
+    """Mean numerically stable binary cross-entropy: ``log(1 + exp(z)) - y * z``."""
+    z = jnp.asarray(logits)
+    y = jnp.asarray(targets, dtype=z.dtype)
+    loss = jnp.logaddexp(0.0, z) - y * z
+    if mask is None:
+        return jnp.mean(loss)
+    m = jnp.asarray(mask, dtype=z.dtype)
+    return jnp.sum(jnp.where(m > 0, loss, 0.0)) / jnp.maximum(jnp.sum(m), 1.0)

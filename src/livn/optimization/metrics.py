@@ -6,9 +6,12 @@ from jax.scipy.special import gammaln
 __all__ = [
     "EV_DT",
     "EV_SIGMA",
+    "auroc",
     "bits_per_spike",
+    "brier",
     "ev_ratio",
     "explained_variance_ratio",
+    "perron_vector",
     "reconstruction",
     "soft_explained_variance",
     "spike_f1",
@@ -239,3 +242,50 @@ def spike_f1(pred_times, gt_times, tol: float = 1.0) -> dict:
         "fp": fp,
         "fn": fn,
     }
+
+
+def perron_vector(weights, *, n_iter: int = 25):
+    """Differentiable dominant non-negative eigenvector (unit L2 norm) of ``max(W, 0)``
+    with zero diagonal, computed by scale-equivariant shifted power iteration."""
+    w_pos = jnp.maximum(jnp.asarray(weights), 0.0)
+    n = w_pos.shape[0]
+    w_pos = w_pos * (~jnp.eye(n, dtype=bool))
+    v0 = jnp.full((n,), 1.0 / jnp.sqrt(float(max(n, 1))), dtype=w_pos.dtype)
+    shift = jnp.mean(jnp.sum(w_pos, axis=1))
+
+    def step(v, _):
+        nxt = w_pos @ v + shift * v
+        norm = jnp.linalg.norm(nxt)
+        return jnp.where(norm > 1e-8, nxt / jnp.maximum(norm, 1e-8), v0), None
+
+    v, _ = jax.lax.scan(step, v0, None, length=n_iter)
+    return v
+
+
+def auroc(y_true, y_score) -> float:
+    """Exact rank-based AUROC with tie averaging (``nan`` if only one class is present)."""
+    y = np.asarray(y_true, dtype=int).ravel()
+    s = np.asarray(y_score, dtype=float).ravel()
+    pos = y == 1
+    neg = y == 0
+    if not pos.any() or not neg.any():
+        return float("nan")
+    order = np.argsort(s)
+    ranks = np.empty_like(order, dtype=float)
+    sorted_s = s[order]
+    i = 0
+    while i < len(sorted_s):
+        j = i
+        while j + 1 < len(sorted_s) and sorted_s[j + 1] == sorted_s[i]:
+            j += 1
+        ranks[order[i : j + 1]] = 0.5 * (i + j) + 1.0
+        i = j + 1
+    n1, n0 = float(pos.sum()), float(neg.sum())
+    return float((ranks[pos].sum() - n1 * (n1 + 1.0) / 2.0) / (n1 * n0))
+
+
+def brier(y_true, probs) -> float:
+    """Brier score ``mean((y - p)^2)`` for binary outcomes."""
+    y = np.asarray(y_true, dtype=float).ravel()
+    p = np.asarray(probs, dtype=float).ravel()
+    return float(np.mean((y - p) ** 2))

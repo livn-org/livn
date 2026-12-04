@@ -812,3 +812,28 @@ def test_policy_cannot_draw_outside_frame_intervals(make_pipe):
     )
     with pytest.raises(ValueError, match="outside the valid spans"):
         pipe.batch(0)
+
+
+def test_causal_filters_and_binary_metrics_numpy():
+    from livn.optimization.data import leaky_sum, tm_resource
+    from livn.optimization.metrics import auroc, brier
+
+    counts = np.zeros(20, dtype=np.float64)
+    counts[5] = 2.0
+    h = leaky_sum(counts, tau=np.array([10.0, 100.0]), dt=1.0)
+    assert h.shape == (20, 2)
+    assert h[4, 0] == 0.0 and h[5, 0] == pytest.approx(2.0)
+    assert h[6, 0] == pytest.approx(2.0 * np.exp(-0.1))
+    assert h[6, 1] == pytest.approx(2.0 * np.exp(-0.01))
+
+    r = tm_resource(counts, u=0.5, tau=10.0, dt=1.0, scale=2.0)
+    assert r.shape == (20,)
+    assert r[4] == pytest.approx(1.0)
+    assert r[5] == pytest.approx(np.exp(-0.5))
+    assert r[6] > r[5]
+
+    assert auroc([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9]) == pytest.approx(1.0)
+    assert auroc([0, 1], [0.5, 0.5]) == pytest.approx(0.5)
+    assert np.isnan(auroc([1, 1], [0.2, 0.8]))
+    assert brier([0, 1], [0.0, 1.0]) == pytest.approx(0.0)
+    assert brier([0, 1], [0.5, 0.5]) == pytest.approx(0.25)
