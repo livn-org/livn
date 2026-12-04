@@ -184,11 +184,13 @@ class SamplesMissing(Missing):
 class Storage(Protocol):
     """Storage protocol."""
 
-    def read(self, path: str) -> bytes: ...
+    def read(self, path: str) -> bytes | Iterable[bytes] | None: ...
 
     def exists(self, path: str) -> bool: ...
 
-    def list(self, path: str) -> list[str]: ...
+    def list(
+        self, path: str, recursive: bool = True
+    ) -> Sequence[str | tuple[str, int, str | None]]: ...
 
 
 class LocalStorage:
@@ -201,7 +203,7 @@ class LocalStorage:
     def exists(self, path: str) -> bool:
         return os.path.isfile(path)
 
-    def list(self, path: str) -> list[str]:
+    def list(self, path: str, recursive: bool = False) -> list[str]:
         try:
             return sorted(os.listdir(path))
         except (FileNotFoundError, NotADirectoryError):
@@ -3880,7 +3882,7 @@ class RsfRecording:
         root, found, pending = self.ext_path(producer), [], [""]
         while pending:
             folder = pending.pop()
-            for name in self._storage.list(_key(os.path.join(root, folder))):
+            for name in _list_names(self._storage, _key(os.path.join(root, folder))):
                 relative = f"{folder}/{name}" if folder else name
                 if self._storage.exists(_key(os.path.join(root, relative))):
                     found.append(relative)
@@ -3895,7 +3897,7 @@ class RsfRecording:
         path = self.ext_path(producer, name)
         if _local(self._storage):
             return open(path, mode, **({"encoding": "utf-8"} if mode == "r" else {}))
-        data = self._storage.read(_key(path))
+        data = _read_bytes(self._storage, _key(path))
         return io.StringIO(data.decode("utf-8")) if mode == "r" else io.BytesIO(data)
 
     def sortings(self) -> list[Sorting]:
@@ -5378,6 +5380,25 @@ def _key(path: str) -> str:
     return path.replace(os.sep, "/")
 
 
+def _read_bytes(storage: Storage, key: str) -> bytes:
+    data = storage.read(key)
+    if data is None:
+        raise FileNotFoundError(key)
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        return bytes(data)
+    return b"".join(data)
+
+
+def _list_names(storage: Storage, key: str) -> list[str]:
+    try:
+        items = storage.list(key, recursive=False)
+    except TypeError:
+        items = storage.list(key)
+    return sorted(
+        (item[0] if isinstance(item, tuple) else item).rstrip("/") for item in items
+    )
+
+
 def _isfile(path: str, storage: Storage | None = None) -> bool:
     if _local(storage):
         return os.path.isfile(path)
@@ -5387,19 +5408,19 @@ def _isfile(path: str, storage: Storage | None = None) -> bool:
 def _isdir(path: str, storage: Storage | None = None) -> bool:
     if _local(storage):
         return os.path.isdir(path)
-    return bool(storage.list(_key(path)))
+    return bool(_list_names(storage, _key(path)))
 
 
 def _listdir(path: str, storage: Storage | None = None) -> list[str]:
     if _local(storage):
         return os.listdir(path)
-    return list(storage.list(_key(path)))
+    return _list_names(storage, _key(path))
 
 
 def _open_text(path: str, storage: Storage | None = None):
     if _local(storage):
         return open(path, encoding="utf-8")
-    return io.StringIO(storage.read(_key(path)).decode("utf-8"))
+    return io.StringIO(_read_bytes(storage, _key(path)).decode("utf-8"))
 
 
 def _open_group(path: str, storage: Storage | None = None):
@@ -5437,7 +5458,7 @@ def _zarr_store(storage: Storage, root: str):
 
             async def get(self, key, prototype=None, byte_range=None):
                 try:
-                    data = self.storage.read(self._at(key))
+                    data = _read_bytes(self.storage, self._at(key))
                 except FileNotFoundError:
                     return None
                 start, stop = 0, len(data)
@@ -5475,7 +5496,7 @@ def _zarr_store(storage: Storage, root: str):
                 pending = [prefix.rstrip("/")]
                 while pending:
                     folder = pending.pop()
-                    for name in self.storage.list(self._at(folder)):
+                    for name in _list_names(self.storage, self._at(folder)):
                         key = f"{folder}/{name}" if folder else name
                         if self.storage.exists(self._at(key)):
                             yield key
@@ -5483,7 +5504,7 @@ def _zarr_store(storage: Storage, root: str):
                             pending.append(key)
 
             async def list_dir(self, prefix):
-                for name in self.storage.list(self._at(prefix.rstrip("/"))):
+                for name in _list_names(self.storage, self._at(prefix.rstrip("/"))):
                     yield name
 
         _StorageStore = StorageStore
