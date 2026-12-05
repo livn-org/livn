@@ -54,11 +54,15 @@ class _Light(IO):
             autobatch = True
             channel_inputs = channel_inputs[np.newaxis, ...]
 
-        if self._cell_induction is None:
-            self._cell_induction = self.cell_induction(neuron_coordinates)
+        if getattr(self, "gain", None) is not None:
+            induction = self.cell_induction(neuron_coordinates)
+        else:
+            if self._cell_induction is None:
+                self._cell_induction = self.cell_induction(neuron_coordinates)
+            induction = self._cell_induction
 
         gids, sections, keep = coupled_sections(
-            neuron_coordinates, self._cell_induction, dense=True
+            neuron_coordinates, induction, dense=True
         )
         _check_stimulus_size(
             int(channel_inputs.shape[-2]),
@@ -66,9 +70,7 @@ class _Light(IO):
             np.promote_types(channel_inputs.dtype, np.float32).itemsize,
             n_reached=len(keep),
         )
-        irradiance = np.einsum(
-            "...tf,fg->...tg", channel_inputs, self._cell_induction[:, keep]
-        )
+        irradiance = np.einsum("...tf,fg->...tg", channel_inputs, induction[:, keep])
 
         if autobatch:
             irradiance = irradiance[0]
@@ -193,6 +195,7 @@ class PatternedLight(_Light):
         medium=None,
         labels: Sequence[str] | None = None,
         power_curve: Sequence[Sequence[float]] | None = None,
+        gain: Float[Array, "n_spots n_coords"] | None = None,
     ):
         spots = _np.asarray(spots, dtype=float).reshape(-1, 4)
         if _np.any(spots[:, 3] <= 0.0):
@@ -201,7 +204,14 @@ class PatternedLight(_Light):
             raise ValueError("every spot needs its own id")
         if labels is not None and len(labels) != len(spots):
             raise ValueError(f"{len(labels)} labels for {len(spots)} spots")
+        if gain is not None:
+            gain = np.asarray(gain, dtype=np.result_type(float))
+            if gain.ndim != 2 or gain.shape[0] != len(spots):
+                raise ValueError(
+                    f"gain must have shape ({len(spots)}, n_coords), got {gain.shape}"
+                )
         self.spots = np.array(spots)
+        self.gain = gain
         self.power_curve = (
             None if power_curve is None else _validate_power_curve(power_curve)
         )
@@ -272,6 +282,8 @@ class PatternedLight(_Light):
         }
         if self.power_curve is not None:
             out["power_curve"] = [list(p) for p in self.power_curve]
+        if self.gain is not None:
+            out["gain"] = _np.asarray(self.gain).tolist()
         return out
 
     def command_irradiance(self, levels):
@@ -319,6 +331,14 @@ class PatternedLight(_Light):
         self, neuron_coordinates: Float[Array, "n_coords ixyz=4"]
     ) -> Float[Array, "n_spots n_coords"]:
         """Irradiance (mW/mm^2) at each coordinate row per unit command, per spot."""
+        if self.gain is not None:
+            n_coords = len(_np.asarray(neuron_coordinates))
+            if self.gain.shape[1] != n_coords:
+                raise ValueError(
+                    f"gain has {self.gain.shape[1]} coordinate columns, "
+                    f"got {n_coords} neuron coordinates"
+                )
+            return self.gain
         return self._irradiance_at(np.asarray(neuron_coordinates)[:, 1:3])
 
     def electrode_irradiance(
@@ -339,15 +359,22 @@ def _is_int(text: str) -> bool:
 if _USES_JAX:
 
     def _light_flatten(device):
-        aux = {k: v for k, v in device.__dict__.items() if k != "medium"}
-        return (device.medium,), (type(device), aux)
+        has_gain = "gain" in device.__dict__
+        aux = {k: v for k, v in device.__dict__.items() if k not in ("medium", "gain")}
+        return (device.medium, device.__dict__.get("gain")), (
+            type(device),
+            aux,
+            has_gain,
+        )
 
     def _light_unflatten(aux, children):
-        cls, fields = aux
-        (medium,) = children
+        cls, fields, has_gain = aux
+        medium, gain = children
         device = cls.__new__(cls)
         device.__dict__.update(fields)
         device.medium = medium
+        if has_gain:
+            device.gain = gain
         return device
 
     for _cls in (LightArray, PatternedLight):

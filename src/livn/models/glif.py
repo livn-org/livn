@@ -55,8 +55,14 @@ NOISE_PARAM_NAMES = ("sigma_v",)  # [mV/sqrt(ms)]
 
 COUPLING_PARAM_NAMES = ("tau_syn",)  # synaptic current decay [ms]
 
+BIAS_PARAM_NAMES = ("bias",)  # tonic per-cell bias current [pA]
+
 EXTRA_PARAM_NAMES = (
-    MECHANISM_PARAM_NAMES + FLOOR_PARAM_NAMES + NOISE_PARAM_NAMES + COUPLING_PARAM_NAMES
+    MECHANISM_PARAM_NAMES
+    + FLOOR_PARAM_NAMES
+    + NOISE_PARAM_NAMES
+    + COUPLING_PARAM_NAMES
+    + BIAS_PARAM_NAMES
 )
 
 ALL_PARAM_NAMES = PARAM_NAMES + EXTRA_PARAM_NAMES
@@ -106,6 +112,7 @@ DEFAULT_EXTRA_PARAMS = {
     "lambda0": 0.0,
     "sigma_v": 0.0,
     "tau_syn": 5.0,
+    "bias": 0.0,
 }
 
 DEFAULT_PARAMS_FULL = {**DEFAULT_PARAMS, **DEFAULT_EXTRA_PARAMS}
@@ -864,7 +871,7 @@ def _drift(p, layout: StateLayout, t, y, current, mechanisms=(), inputs=None, dt
     asc_1 = y[..., ASC_1]
     asc_2 = y[..., ASC_2]
 
-    total_current = current + asc_1 + asc_2
+    total_current = current + p["bias"] + asc_1 + asc_2
     if layout.coupled:
         total_current = total_current + _synaptic_total(layout, y)
     if mechanisms:
@@ -1366,6 +1373,7 @@ class GlifNeurons(eqx.Module):
     lambda0: Any
     sigma_v: Any
     tau_syn: Any
+    bias: Any
 
     # (cells, cells) or (channels, cells, cells) signed weights in pA, None unconnected
     network: Any
@@ -2010,6 +2018,8 @@ class GLIF(Model):
         current_scale: float = 1e3,
         read_out_neurons: Sequence[int] | None = None,
         diffusion: bool = False,
+        network=None,
+        mechanisms: Sequence[GlifMechanism] = (),
     ):
         self.level = _check_level(level)
         self.mechanism = _check_mechanism(mechanism)
@@ -2022,6 +2032,8 @@ class GLIF(Model):
             else tuple(int(n) for n in read_out_neurons)
         )
         self.diffusion = bool(diffusion)
+        self.network = network
+        self.mechanisms = tuple(mechanisms)
 
     @classmethod
     def from_neuron_config(cls, neuron_config: Mapping, **kwargs) -> GLIF:
@@ -2044,7 +2056,8 @@ class GLIF(Model):
         return f"GLIF(level={self.level}, mechanism={self.mechanism!r})"
 
     def recordable_states(self) -> tuple[str, ...]:
-        return RECORDABLE_STATES
+        extra = tuple(s for m in self.mechanisms for s in m.states)
+        return tuple(dict.fromkeys((*RECORDABLE_STATES, *extra)))
 
     def prepare_stimulus(self, stimulus):
         if stimulus.input_mode not in MECHANISM_INPUTS:
@@ -2062,11 +2075,20 @@ class GLIF(Model):
         )
 
     def diffrax_module(self, env, key=None) -> GlifNeurons:
-        weights = getattr(env, "_weights", None) or None
-
         gids = np.asarray(env.simulated_gids(everywhere=True))
-        network = np.asarray(env.system.connectivity_matrix(weights=weights, gids=gids))
+        weights = getattr(env, "_weights", None)
+        if self.network is not None:
+            network = self.network
+        elif weights is not None and not isinstance(weights, Mapping):
+            network = weights
+        else:
+            network = np.asarray(
+                env.system.connectivity_matrix(weights=weights or None, gids=gids)
+            )
 
+        coupled = network is not None and (
+            is_traced(network) or bool(np.asarray(network).any())
+        )
         return GlifNeurons(
             len(gids),
             self.params,
@@ -2075,9 +2097,9 @@ class GLIF(Model):
             config=self.config,
             current_scale=self.current_scale,
             network=network,
-            read_out_neurons=self.read_out_neurons if network.any() else None,
+            read_out_neurons=self.read_out_neurons if coupled else None,
             diffusion=self.diffusion,
-            mechanisms=tuple(self.diffrax_mechanisms(env)),
+            mechanisms=(*self.mechanisms, *self.diffrax_mechanisms(env)),
         )
 
     def diffrax_default_noise(self, system: str):
@@ -2095,6 +2117,7 @@ class GLIF(Model):
             "g_L": b2.nS,
             "asc_amp_1": b2.pA,
             "asc_amp_2": b2.pA,
+            "bias": b2.pA,
         }
 
     def brian2_population_group(
@@ -2122,7 +2145,7 @@ class GLIF(Model):
         group = b2.NeuronGroup(
             n,
             """
-            dv/dt = (-(v - E_L) + (I + I_noise + asc_1 + asc_2
+            dv/dt = (-(v - E_L) + (I + I_noise + bias + asc_1 + asc_2
                                    + stim_i(t, stim_index))/g_L
                      + stim_v(t, stim_index))/tau_m : volt (unless refractory)
             dtheta_s/dt = -theta_decay_rate*theta_s : volt
@@ -2152,6 +2175,7 @@ class GLIF(Model):
             a_v : Hz
             b_v : Hz
             asc_r : 1
+            bias : amp
             """,
             threshold="v > V_threshold_base + theta_s + theta_v",
             # The jumps belong at the *end* of the spike cut, undecayed -- Allen's
@@ -2186,6 +2210,7 @@ class GLIF(Model):
             "a_v": 1 / b2.ms,
             "b_v": 1 / b2.ms,
             "asc_r": 1,
+            "bias": b2.pA,
         }
         for name, unit in units.items():
             setattr(group, name, _for_population(params[name], n, offset, rows) * unit)

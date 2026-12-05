@@ -293,3 +293,28 @@ def test_detection_threshold_survives_a_json_round_trip():
         detection_threshold=0.25,
     )
     assert MEA.from_json(mea.as_json()).detection_threshold == 0.25
+
+
+def test_patterned_light_explicit_gain():
+    import pytest
+
+    from livn.io import PatternedLight
+
+    spots = np.array([[0, 0.0, 0.0, 50.0], [1, 200.0, 0.0, 50.0]])
+    coords = np.array([[0, 0.0, 0.0, 0.0], [1, 100.0, 0.0, 0.0], [2, 200.0, 0.0, 0.0]])
+    gain = np.array([[1.5, 0.2, 0.0], [0.0, 0.3, 2.0]])
+
+    light = PatternedLight(spots, gain=gain)
+    np.testing.assert_allclose(light.cell_induction(coords), gain)
+
+    cmds = np.array([[1.0, 0.0], [0.5, 1.0], [0.0, 0.5]])
+    stim = light.cell_stimulus(coords, cmds, dt=1.0)
+    np.testing.assert_allclose(stim.to_array(2.0, 1.0), cmds @ gain)
+
+    restored = PatternedLight.from_json(light.as_json())
+    np.testing.assert_allclose(restored.cell_induction(coords), gain)
+
+    with pytest.raises(ValueError, match="gain must have shape"):
+        PatternedLight(spots, gain=np.ones((3, 3)))
+    with pytest.raises(ValueError, match="coordinate columns"):
+        light.cell_induction(coords[:2])
