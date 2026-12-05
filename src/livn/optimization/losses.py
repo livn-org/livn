@@ -9,8 +9,11 @@ __all__ = [
     "bce_nll",
     "events_to_mask",
     "intensity",
+    "l2_prior",
     "log_intensity",
+    "mse",
     "param_prior",
+    "poisson_nll",
     "refractory_mask",
     "shape_logmag",
     "smoothness",
@@ -493,3 +496,50 @@ def bce_nll(
         return jnp.mean(loss)
     m = jnp.asarray(mask, dtype=z.dtype)
     return jnp.sum(jnp.where(m > 0, loss, 0.0)) / jnp.maximum(jnp.sum(m), 1.0)
+
+
+def poisson_nll(
+    log_rate: Float[Array, "..."],
+    targets: Float[Array, "..."],
+    mask: Bool[Array, "..."] | None = None,
+    *,
+    clip: float = 15.0,
+) -> Float[Array, ""]:
+    """Mean Poisson negative log-likelihood (up to ``log(y!)``): ``exp(z) - y * z``."""
+    z = jnp.clip(jnp.asarray(log_rate), -clip, clip)
+    y = jnp.asarray(targets, dtype=z.dtype)
+    loss = jnp.exp(z) - y * z
+    if mask is None:
+        return jnp.mean(loss)
+    m = jnp.asarray(mask, dtype=z.dtype)
+    return jnp.sum(jnp.where(m > 0, loss, 0.0)) / jnp.maximum(jnp.sum(m), 1.0)
+
+
+def mse(
+    pred: Float[Array, "..."],
+    targets: Float[Array, "..."],
+    mask: Bool[Array, "..."] | None = None,
+) -> Float[Array, ""]:
+    """Mean squared error with optional boolean mask."""
+    p = jnp.asarray(pred)
+    y = jnp.asarray(targets, dtype=p.dtype)
+    loss = (p - y) ** 2
+    if mask is None:
+        return jnp.mean(loss)
+    m = jnp.asarray(mask, dtype=p.dtype)
+    return jnp.sum(jnp.where(m > 0, loss, 0.0)) / jnp.maximum(jnp.sum(m), 1.0)
+
+
+def l2_prior(params, weight: float = 1.0, *, min_ndim: int = 2) -> Float[Array, ""]:
+    """Generic pytree L2 penalty ``0.5 * weight * sum(x**2)`` over inexact array leaves
+    with ``ndim >= min_ndim`` (default 2: weight matrices, excluding biases)."""
+    leaves = [
+        x
+        for x in jtu.tree_leaves(params)
+        if isinstance(x, jax.Array)
+        and jnp.issubdtype(x.dtype, jnp.inexact)
+        and x.ndim >= min_ndim
+    ]
+    if not leaves:
+        return jnp.asarray(0.0, dtype=jnp.float32)
+    return 0.5 * weight * jnp.sum(jnp.stack([jnp.sum(x**2) for x in leaves]))

@@ -206,9 +206,26 @@ def test_causal_filters_tm_depression_and_perron_gradients():
     )(jnp.asarray(0.5, jnp.float32))
     assert np.isfinite(float(gx0)) and float(gx0) > 0.0
 
-    # bce_nll & perron_vector
+    # bce_nll, poisson_nll, mse, l2_prior & perron_vector
+    from livn.optimization.losses import l2_prior, mse, poisson_nll
+
     loss = bce_nll(jnp.asarray([1.0, -1.0]), jnp.asarray([1.0, 0.0]))
     assert np.isfinite(float(loss)) and float(loss) < 0.4
+    p_loss = poisson_nll(jnp.asarray([0.0, np.log(3.0)]), jnp.asarray([1.0, 3.0]))
+    np.testing.assert_allclose(
+        float(p_loss), 0.5 * ((1.0 - 0.0) + (3.0 - 3.0 * np.log(3.0))), rtol=1e-5
+    )
+    m_loss = mse(
+        jnp.asarray([1.0, 3.0, 100.0]),
+        jnp.asarray([1.0, 1.0, 0.0]),
+        mask=jnp.asarray([True, True, False]),
+    )
+    np.testing.assert_allclose(float(m_loss), 2.0, rtol=1e-6)
+    pen = l2_prior(
+        {"w": jnp.ones((2, 3), jnp.float32), "b": jnp.full((3,), 10.0, jnp.float32)},
+        weight=0.5,
+    )
+    np.testing.assert_allclose(float(pen), 0.5 * 0.5 * 6.0, rtol=1e-6)
     W = jnp.asarray([[0.0, 2.0, 0.5], [1.5, 0.0, 1.0], [0.2, 0.8, 0.0]], jnp.float32)
     v = perron_vector(W)
     np.testing.assert_allclose(float(jnp.linalg.norm(v)), 1.0, atol=1e-5)
