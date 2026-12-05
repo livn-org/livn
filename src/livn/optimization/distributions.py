@@ -1,6 +1,15 @@
+from typing import Any, NamedTuple
+
 import jax
 import jax.numpy as jnp
 from jax.scipy.special import gammaln
+
+
+class Moments(NamedTuple):
+    """Marginal mean and variance."""
+
+    mean: Any
+    variance: Any
 
 
 def poisson_log_prob(mean, targets):
