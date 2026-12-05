@@ -93,6 +93,26 @@ def _doc(path):
         return json.load(f)
 
 
+def test_channel_descriptions_join_signal_rows_and_electrode_geometry(tmp_path):
+    session = str(tmp_path / "session")
+    store(_run(), session, _Env())
+    recording = rsf.RsfRecording(session)
+    descriptions = recording.channel_descriptions()
+    assert [item["id"] for item in descriptions] == [
+        str(x) for x in recording.channel_ids
+    ]
+    assert [item["row"] for item in descriptions] == list(
+        range(len(recording.channel_ids))
+    )
+    np.testing.assert_array_equal(
+        [item["position"] for item in descriptions],
+        [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [200.0, 0.0, 0.0]],
+    )
+    assert all(
+        item["position_units"] == "um" and not item["bad"] for item in descriptions
+    )
+
+
 def test_a_saved_run_reads_back(tmp_path):
     run, env = _run(), _Env()
     session = str(tmp_path / "session")

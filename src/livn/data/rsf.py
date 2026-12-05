@@ -4571,6 +4571,32 @@ class RsfRecording:
             return None
         return _open_group(store, storage=self._storage)
 
+    def channel_descriptions(self) -> list[dict]:
+        """Describe all signal rows in ``channel_ids`` order, including electrodes."""
+        auxiliary = self.channels()
+        result = {
+            str(identifier): {
+                **auxiliary.get(str(identifier), {}),
+                "row": row,
+                "id": str(identifier),
+                "position": None,
+                "position_units": "um",
+                "bad": bool(identifier in self.bad_channels),
+            }
+            for row, identifier in enumerate(self.channel_ids)
+        }
+        coordinates = getattr(self.io, "electrode_coordinates", None)
+        if coordinates is not None:
+            for coordinate in np.asarray(coordinates):
+                identifier = float(coordinate[0])
+                contact = (
+                    str(int(identifier)) if identifier.is_integer() else str(identifier)
+                )
+                row_key = self.electrode_rows.get(contact, contact)
+                if row_key in result:
+                    result[row_key]["position"] = [float(x) for x in coordinate[1:4]]
+        return list(result.values())
+
     def channels(self) -> dict[str, dict]:
         """The session's described channels that are not electrodes, by channel name, from
         ``rsf/channels.json``: ``{"kind", "contact_id", "label", "units", "scale", "bits",

@@ -69,6 +69,7 @@ To keep what drove the run, pass either `stimulus=policy` or `inputs=array, inpu
 
 ```python
 recording = load("sessions/stimulated-1").recording
+recording.channel_descriptions()  # all signal rows, ordered IDs, positions in µm, bad flags
 recording.stimulus_channels()      # the channels, the columns of inputs()
 recording.inputs(0, 0, 1000)       # fractions of full scale, [frames, channels]
 recording.inputs(0, 0, 1000, physical=True)  # mW/mm2 and uA (cathodic negative)
