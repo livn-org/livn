@@ -33,6 +33,11 @@ class GymnasiumEnv(gym.Env):
         base_space = (
             gym_step.gym_env.observation_space if gym_step is not None else None
         )
+        if base_space is None and hasattr(decoding, "output_space"):
+            try:
+                base_space = decoding.output_space
+            except NotImplementedError:
+                base_space = None
 
         extra_dim = (
             sum(s.obs_dim for s in decoding.stages if hasattr(s, "obs_dim"))
