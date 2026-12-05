@@ -1,3 +1,5 @@
+from typing import Literal
+
 import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
@@ -503,12 +505,24 @@ def poisson_nll(
     targets: Float[Array, "..."],
     mask: Bool[Array, "..."] | None = None,
     *,
-    clip: float = 15.0,
-) -> Float[Array, ""]:
-    """Mean Poisson negative log-likelihood (up to ``log(y!)``): ``exp(z) - y * z``."""
-    z = jnp.clip(jnp.asarray(log_rate), -clip, clip)
+    clip: float | None = 15.0,
+    reduction: Literal["mean", "none"] = "mean",
+) -> Float[Array, "..."]:
+    """Poisson NLL up to ``log(y!)``: ``exp(z) - y * z``.
+
+    Defaults to a mean with log-rates clipped to ``[-clip, clip]``. Set
+    ``clip=None`` for the unmodified likelihood and ``reduction="none"`` for
+    elementwise losses with masked entries zeroed, without normalization.
+    """
+    if reduction not in ("mean", "none"):
+        raise ValueError("reduction must be 'mean' or 'none'")
+    z = jnp.asarray(log_rate)
+    if clip is not None:
+        z = jnp.clip(z, -clip, clip)
     y = jnp.asarray(targets, dtype=z.dtype)
     loss = jnp.exp(z) - y * z
+    if reduction == "none":
+        return loss if mask is None else jnp.where(jnp.asarray(mask) > 0, loss, 0.0)
     if mask is None:
         return jnp.mean(loss)
     m = jnp.asarray(mask, dtype=z.dtype)

@@ -231,3 +231,32 @@ def test_causal_filters_tm_depression_and_perron_gradients():
     np.testing.assert_allclose(float(jnp.linalg.norm(v)), 1.0, atol=1e-5)
     gW = jax.grad(lambda w: jnp.sum(perron_vector(w) * jnp.arange(3.0)))(W)
     assert bool(jnp.all(jnp.isfinite(gW))) and float(jnp.linalg.norm(gW)) > 1e-4
+
+
+def test_poisson_nll_elementwise_unclipped_values_and_gradients():
+    from livn.optimization.losses import poisson_nll
+
+    z = jnp.asarray([-20.0, 0.0, 2.0, 20.0])
+    y = jnp.asarray([1.0, 0.0, 3.0, 2.0])
+    expected = jnp.exp(z) - y * z
+    loss = poisson_nll(z, y, clip=None, reduction="none")
+    np.testing.assert_allclose(loss, expected, rtol=1e-6)
+    gradient = jax.grad(
+        lambda value: poisson_nll(value, y, clip=None, reduction="none").sum()
+    )(z)
+    np.testing.assert_allclose(gradient, jnp.exp(z) - y, rtol=1e-6)
+    # The established clipped, scalar default remains unchanged.
+    clipped = jnp.clip(z, -15.0, 15.0)
+    np.testing.assert_allclose(
+        poisson_nll(z, y), jnp.mean(jnp.exp(clipped) - y * clipped), rtol=1e-6
+    )
+    default_gradient = jax.grad(lambda value: poisson_nll(value, y))(z)
+    np.testing.assert_array_equal(default_gradient[jnp.array([0, 3])], 0.0)
+    mask = jnp.asarray([True, False, True, False])
+    masked = poisson_nll(z, y, mask, clip=None, reduction="none")
+    np.testing.assert_array_equal(masked[~mask], 0.0)
+    np.testing.assert_allclose(
+        masked.sum() / mask.sum(), poisson_nll(z, y, mask, clip=None), rtol=1e-6
+    )
+    with pytest.raises(ValueError, match="reduction"):
+        poisson_nll(z, y, reduction="invalid")

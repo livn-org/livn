@@ -498,11 +498,15 @@ def _resolve_sorting(rec, r: int, sorting) -> str | tuple[str, ...] | None:
     if isinstance(sorting, (list, tuple)):
         if not sorting:
             raise ValueError("sorting= names no store")
-        paths = tuple(_resolve_sorting(rec, r, one) for one in sorting)
-        if any(p is None or isinstance(p, tuple) for p in paths):
-            raise ValueError(
-                "each sorting of a list names one store (a path, name, selector or Sorting)"
-            )
+        resolved: list[str] = []
+        for one in sorting:
+            path = _resolve_sorting(rec, r, one)
+            if path is None or isinstance(path, tuple):
+                raise ValueError(
+                    "each sorting of a list names one store (a path, name, selector or Sorting)"
+                )
+            resolved.append(path)
+        paths = tuple(resolved)
         canonical = getattr(rec, "_sorting_path", None)
         if canonical is not None:
             paths = tuple(canonical(p) for p in paths)
