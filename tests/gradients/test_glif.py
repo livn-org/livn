@@ -73,7 +73,8 @@ def test_a_level_only_zeroes_parameters(level):
         else:
             np.testing.assert_allclose(value, DEFAULT_PARAMS[name], err_msg=name)
 
-    assert set(trainable_param_names(level)) == set(PARAM_NAMES) - set(
+    np.testing.assert_array_equal(neurons.bias, np.zeros(2))
+    assert set(trainable_param_names(level)) == (set(PARAM_NAMES) | {"bias"}) - set(
         LEVEL_ZEROED[level]
     )
 
@@ -990,7 +991,8 @@ def test_a_level_preset_reaches_the_env():
 
     for name in LEVEL_ZEROED[1]:
         np.testing.assert_array_equal(params[name], np.zeros(2))
-    assert set(GLIF(level=1).trainable_params()) == set(PARAM_NAMES) - set(
+    np.testing.assert_array_equal(params["bias"], np.zeros(2))
+    assert set(GLIF(level=1).trainable_params()) == (set(PARAM_NAMES) | {"bias"}) - set(
         LEVEL_ZEROED[1]
     )
 

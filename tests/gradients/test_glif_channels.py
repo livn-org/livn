@@ -101,17 +101,26 @@ def test_one_channel_of_a_stack_is_the_plain_network(name):
 
 
 @pytest.mark.parametrize("name", list(CONFIGURATIONS))
-def test_a_silent_second_channel_leaves_the_network_bit_identical(name):
-    w = _weights()
-    plain = _module(w, 7.0, **CONFIGURATIONS[name])
-    two = _module(np.stack([w, np.zeros_like(w)]), [7.0, 300.0], **CONFIGURATIONS[name])
-    assert two.layout.channels == 2 and two.layout.size == plain.layout.size + 1
+def test_a_silent_second_channel_preserves_the_dynamics(name):
+    # Changing the state width changes XLA's floating-point evaluation order.
+    # In float32, tiny escape-event shifts can cross recording times and expose
+    # opposite sides of a voltage/current reset. So we check in float64
+    # rather than allowing those discontinuities a large trace tolerance.
+    with jax.enable_x64(True):
+        w = _weights()
+        plain = _module(w, 7.0, **CONFIGURATIONS[name])
+        two = _module(
+            np.stack([w, np.zeros_like(w)]), [7.0, 300.0], **CONFIGURATIONS[name]
+        )
+        assert two.layout.channels == 2 and two.layout.size == plain.layout.size + 1
 
-    a, b = _solve(plain, "chr2" in name), _solve(two, "chr2" in name)
-    np.testing.assert_array_equal(np.asarray(a.spike_times), np.asarray(b.spike_times))
-    np.testing.assert_array_equal(np.asarray(a.v), np.asarray(b.v))
-    np.testing.assert_array_equal(np.asarray(a.i_syn), np.asarray(b.i_syn[..., :1]))
-    assert not np.asarray(b.i_syn[..., 1]).any()
+        a, b = _solve(plain, "chr2" in name), _solve(two, "chr2" in name)
+        sa, sb = np.asarray(a.spike_times), np.asarray(b.spike_times)
+        np.testing.assert_array_equal(np.isfinite(sa), np.isfinite(sb))
+        assert np.isfinite(sa).sum() > 10
+        for x, y in [(sa, sb), (a.v, b.v), (a.i_syn, b.i_syn[..., :1])]:
+            np.testing.assert_allclose(np.asarray(x), np.asarray(y), rtol=0, atol=1e-9)
+        assert not np.asarray(b.i_syn[..., 1]).any()
 
 
 def test_two_channels_are_the_closed_form_sum_of_exponentials():
