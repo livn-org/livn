@@ -23,3 +23,7 @@ Metrics come in two flavours:
 - Hard metrics bin spike times onto a grid before comparing them. They are the numbers to report but the binning has no gradient, so they cannot be optimized against.
 - Soft metrics are differentiable approximations over a continuous rate or raster. They are usable as fitting terms, and they are not expected to reproduce their hard counterpart's value.
 
+
+## Surrogates
+
+`livn.optimization.surrogates` contains [reusable surrogate models](surrogates.md).
