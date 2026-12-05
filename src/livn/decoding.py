@@ -1,4 +1,6 @@
+import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -2214,3 +2216,175 @@ class Waveforms(Decoding):
             result["shape"][name] = waveform_shape(waves, pre=self.pre, dt=dt)
 
         return result
+
+
+def _merge_intervals(intervals: list[tuple[float, float]]) -> np.ndarray:
+    out: list[list[float]] = []
+    for a, b in sorted(intervals):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return np.asarray(out, float).reshape(-1, 2)
+
+
+@dataclass
+class CausalBurst:
+    """A burst detected causally from a streaming pooled rate."""
+
+    onset: float
+    onset_decided: float
+    end: float | None = None
+    end_decided: float | None = None
+    peak: float = 0.0
+
+
+class CausalBurstDetector:
+    """Causal 1 ms exponential-rate hysteresis burst detector."""
+
+    def __init__(
+        self,
+        on_rate: float,
+        off_rate: float | None = None,
+        *,
+        n_channels: int = 60,
+        min_duration: float = 20.0,
+        hold: float = 50.0,
+        tau: float = 10.0,
+        exclude: np.ndarray | None = None,
+    ):
+        self.on = float(on_rate)
+        self.off = float(on_rate if off_rate is None else off_rate)
+        self.n_channels = max(int(n_channels), 1)
+        self.min_bins = max(round(min_duration), 1)
+        self.hold_bins = max(round(hold), 1)
+        self.decay = math.exp(-1.0 / tau)
+        self.rate = 0.0
+        self.state = "quiet"
+        self._t0 = 0
+        self._cnt = 0
+        self.exclude = (
+            np.zeros((0, 2))
+            if exclude is None
+            else _merge_intervals(
+                [
+                    (float(a), float(b))
+                    for a, b in np.asarray(exclude, float).reshape(-1, 2)
+                ]
+            )
+        )
+        self.bursts: list[CausalBurst] = []
+        self.held = 0
+
+    def excluded(self, t: float) -> bool:
+        k = int(np.searchsorted(self.exclude[:, 0], t, side="right")) - 1
+        return bool(k >= 0 and t < self.exclude[k, 1])
+
+    def add_pulse(self, start: float, width: float, *, after: float = 20.0) -> None:
+        """Exclude ``[start, start + width + after)`` from triggering new burst onsets."""
+        existing = [(float(a), float(b)) for a, b in self.exclude]
+        existing.append((float(start), float(start) + float(width) + float(after)))
+        self.exclude = _merge_intervals(existing)
+
+    @property
+    def in_burst(self) -> bool:
+        return self.state in ("burst", "below")
+
+    def step(self, t: int, count: float) -> str | None:
+        """Advance by one 1 ms bin at ``t``; returns ``'onset'``, ``'end'``, or ``None``."""
+        x = count / self.n_channels * 1000.0
+        self.rate = (1.0 - self.decay) * x + self.decay * self.rate
+        r = self.rate
+        if self.in_burst and self.bursts:
+            b = self.bursts[-1]
+            b.peak = max(b.peak, r)
+        if self.state == "candidate":
+            if r <= self.off:
+                self.state = "quiet"
+            else:
+                self._cnt += 1
+                if self._cnt == self.min_bins:
+                    self.state = "burst"
+                    self.bursts.append(CausalBurst(float(self._t0), float(t), peak=r))
+                    return "onset"
+                return None
+        if self.state == "quiet":
+            if r > self.on and r > self.off:
+                if self.excluded(t):
+                    self.held += 1
+                    return None
+                if self.min_bins == 1:
+                    self.state = "burst"
+                    self.bursts.append(CausalBurst(float(t), float(t), peak=r))
+                    return "onset"
+                self.state, self._t0, self._cnt = "candidate", t, 1
+            return None
+        if self.state == "burst":
+            if r > self.off:
+                return None
+            self.state, self._t0, self._cnt = "below", t, 0
+        if self.state == "below":
+            if r > self.off:
+                self.state = "burst"
+                return None
+            self._cnt += 1
+            if self._cnt == self.hold_bins:
+                self.state = "quiet"
+                b = self.bursts[-1]
+                b.end = float(self._t0)
+                b.end_decided = float(self._t0 + self._cnt - 1)
+                return "end"
+        return None
+
+    def run(self, counts: np.ndarray, t0: float = 0.0) -> list[CausalBurst]:
+        """Feed a 1 ms binned count array starting at ``t0`` (ms), fast-forwarding quiet zeros."""
+        c = np.asarray(counts, float)
+        thr = min(self.on, self.off)
+        nz = np.flatnonzero(c)
+        i, n = 0, len(c)
+        while i < n:
+            if self.state == "quiet":
+                k = int(np.searchsorted(nz, i))
+                if k >= len(nz):
+                    break
+                j = int(nz[k])
+                if j > i:
+                    self.rate *= self.decay ** (j - i)
+                    i = j
+                if (
+                    self.rate * self.decay
+                    + (1.0 - self.decay) * c[i] / self.n_channels * 1000.0
+                    <= thr
+                ):
+                    self.step(int(t0) + i, c[i])
+                    i += 1
+                    continue
+            self.step(int(t0) + i, c[i])
+            i += 1
+        return self.bursts
+
+    @classmethod
+    def detect(
+        cls,
+        counts: np.ndarray,
+        t0: float,
+        on_rate: float,
+        off_rate: float | None = None,
+        *,
+        n_channels: int = 60,
+        min_duration: float = 20.0,
+        hold: float = 50.0,
+        tau: float = 10.0,
+        exclude: np.ndarray | None = None,
+    ) -> list[CausalBurst]:
+        """Run a fresh detector over 1 ms binned ``counts`` starting at ``t0``."""
+        det = cls(
+            on_rate,
+            off_rate,
+            n_channels=n_channels,
+            min_duration=min_duration,
+            hold=hold,
+            tau=tau,
+            exclude=exclude,
+        )
+        return det.run(counts, t0=t0)

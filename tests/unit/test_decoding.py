@@ -925,3 +925,75 @@ def test_baks_takes_ms_and_returns_hz():
     rate, h = baks(spikes, np.array([1000.0]))
     assert 5.0 < rate[0] < 15.0  # Hz
     assert 10.0 < h[0] < 1000.0  # bandwidth in ms
+
+
+class TestCausalBurstDetector:
+    def test_hysteresis_min_duration_and_hold_bridging(self):
+        from livn.decoding import CausalBurstDetector
+
+        # n_channels=10 -> 1 spike/ms = 100 Hz instantaneous rate
+        counts = np.zeros(400, dtype=float)
+        # Brief 5 ms blip (< min_duration=20): must be rejected
+        counts[10:15] = 2.0
+        # Real burst at 100..220 with a 15 ms dip (< hold=40) at 150..165: single burst
+        counts[100:150] = 2.0
+        counts[165:220] = 2.0
+
+        det = CausalBurstDetector(
+            on_rate=50.0, off_rate=20.0, n_channels=10, min_duration=20.0, hold=40.0
+        )
+        events = [
+            (t, ev) for t, c in enumerate(counts) if (ev := det.step(t, c)) is not None
+        ]
+
+        assert [ev for _, ev in events] == ["onset", "end"]
+        assert len(det.bursts) == 1
+        b = det.bursts[0]
+        # Rejected blip at t=10..15; onset is shortly after t=100
+        assert 100.0 <= b.onset < 110.0
+        assert b.onset_decided == b.onset + 19.0
+        # Brief dip at 150..165 was bridged; burst ends after t=220
+        assert b.end is not None and b.end > 220.0
+        assert b.end_decided == b.end + 39.0
+        assert b.peak > 150.0
+
+    def test_detect_matches_streaming_step_and_finds_planted_bursts(self):
+        from livn.decoding import CausalBurstDetector
+
+        rng = np.random.default_rng(0)
+        t1 = 30_000
+        onsets = np.array([4000.0, 12_000.0, 22_000.0])
+        # Build 1 ms binned counts directly with numpy (independent of detector)
+        spikes = list(rng.uniform(0.0, t1, int(20 * 2 * t1 / 1000.0)))
+        for a in onsets:
+            spikes.extend(rng.uniform(a, a + 300.0, 20 * 40))
+        counts = np.bincount(np.floor(spikes).astype(int), minlength=t1)[:t1]
+
+        got = CausalBurstDetector.detect(counts, 0.0, 40.0, n_channels=20)
+        assert len(got) == len(onsets)
+        assert np.all(np.abs(np.array([b.onset for b in got]) - onsets) < 15.0)
+
+        det = CausalBurstDetector(40.0, n_channels=20)
+        for t, x in enumerate(counts):
+            det.step(t, x)
+        assert [(b.onset, b.end) for b in det.bursts] == [(b.onset, b.end) for b in got]
+
+    def test_add_pulse_merges_windows_and_suppresses_only_excluded_onsets(self):
+        from livn.decoding import CausalBurstDetector
+
+        counts = np.zeros(500, dtype=float)
+        counts[100:140] = 2.0  # inside merged pulse window [95, 160)
+        counts[300:340] = 2.0  # outside pulse window
+
+        det = CausalBurstDetector(
+            on_rate=50.0, off_rate=20.0, n_channels=10, min_duration=10.0, hold=30.0
+        )
+        # Overlapping pulses: [95, 135) and [120, 160) -> coalesced [95, 160)
+        det.add_pulse(95.0, 20.0, after=20.0)
+        det.add_pulse(120.0, 20.0, after=20.0)
+        assert det.exclude.tolist() == [[95.0, 160.0]]
+
+        bursts = det.run(counts, t0=0.0)
+        assert det.held > 0
+        assert len(bursts) == 1
+        assert 300.0 <= bursts[0].onset < 310.0
