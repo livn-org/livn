@@ -589,11 +589,6 @@ def _key_from_aux(aux):
 
 
 def _env_tree_flatten(env):
-    if env.module is not None:
-        module_params, module_static = eqx.partition(env.module, eqx.is_array)
-    else:
-        module_params, module_static = None, None
-
     # If system or io is a registered JAX pytree, put it in children so its arrays
     # are traced/differentiated
     flat_system = jax.tree_util.tree_leaves(env.system)
@@ -604,7 +599,7 @@ def _env_tree_flatten(env):
     weights_is_array = isinstance(env._weights, (np.ndarray, jax.Array))
 
     children = (
-        module_params,
+        env.module,
         env.key,
         env._noise,
         env.system if system_is_pytree else None,
@@ -612,7 +607,6 @@ def _env_tree_flatten(env):
         env._weights if weights_is_array else None,
     )
     aux = (
-        module_static,
         None if system_is_pytree else env.system,
         system_is_pytree,
         None if weights_is_array else env._weights,
@@ -644,9 +638,8 @@ def _env_tree_flatten(env):
 
 
 def _env_tree_unflatten(aux, children):
-    module_params, key, noise, system_child, io_child, weights_child = children
+    module, key, noise, system_child, io_child, weights_child = children
     (
-        module_static,
         system_aux,
         system_is_trainable,
         weights_aux,
@@ -667,11 +660,6 @@ def _env_tree_unflatten(aux, children):
     system = system_child if system_is_trainable else system_aux
     io = io_child if io_is_pytree else io_aux
     weights = weights_child if weights_is_array else weights_aux
-
-    if module_params is not None and module_static is not None:
-        module = eqx.combine(module_params, module_static)
-    else:
-        module = None
 
     env = Env(system, model, io, seed, comm)
     env._selected_gids = None if selected_gids is None else set(selected_gids)

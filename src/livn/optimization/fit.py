@@ -657,6 +657,7 @@ def fit(
     model,
     loss: Callable | None = None,
     *,
+    objective: Callable | None = None,
     data=None,
     params=None,
     freeze: Collection[str] = (),
@@ -673,20 +674,31 @@ def fit(
     jit: bool = True,
     accept=None,
 ) -> Fit:
-    """Fit a callable pytree by gradient descent through its output.
+    """Fit a pytree by gradient descent.
 
-    ``model`` holds the trainable leaves and is the forward map that each step computes
-    ``output = model(batch)`` (``model()`` without ``data``; ``model(batch, key=...)`` when ``key``
-    is given and the callable takes one) and then ``loss(output, batch)`` (or uses ``output``
-    directly as ``scalar`` / ``(scalar, aux_dict)`` when ``loss is None``). A
-    ``functools.partial`` is converted on entry to the pytree ``equinox.Partial``.
+    Supports three evaluation regimes:
+
+    - **Supervised (default):** ``model`` is callable and ``loss`` is given — runs
+      ``output = model(batch)`` then ``loss(output, batch)``.
+    - **Energy / self-contained callable:** ``model`` is callable and ``loss=None`` —
+      uses ``model(batch)`` directly as ``scalar`` or ``(scalar, aux_dict)``.
+    - **Direct model objective:** ``objective`` is given (or ``model`` is not callable
+      and ``loss`` is given) — runs ``objective(model, batch)`` directly without calling
+      ``model(batch)``, so non-callable pytrees or multi-regime objects like
+      :class:`livn.Env` can be fitted directly and returned as ``Fit.model``.
+
+    A ``functools.partial`` is converted on entry to the pytree ``equinox.Partial``.
 
     Args:
-        model: the callable pytree being fitted: a partial of an ``Env``, an inverse model, an
-            IO stack ...
+        model: the pytree being fitted: a callable model, a :class:`livn.Env`, an IO stack,
+            or any container of trainable leaves.
         loss: ``loss(output, batch) -> scalar`` or ``(scalar, aux_dict)``; ``output`` is what
             ``model`` returned. ``aux`` reaches callbacks and the history. When ``None``,
-            ``model``'s output is used directly as the scalar loss (or ``(scalar, aux_dict)``).
+            ``model``'s output is used directly. When ``model`` is not callable and
+            ``objective`` is ``None``, ``loss`` is called as ``loss(model, batch)``.
+        objective: ``objective(model, batch) -> scalar`` or ``(scalar, aux_dict)`` (or
+            ``objective(model)`` when ``data=None``), bypassing ``model.__call__``.
+            Mutually exclusive with ``loss``.
         data: what ``model`` is called on and ``loss`` compares against, as ``batch``.
 
             - ``None``
@@ -756,12 +768,24 @@ def fit(
     """
     import optax
 
+    if objective is not None and loss is not None:
+        raise ValueError("pass either `loss` or `objective`, not both")
+    if objective is None and not callable(model):
+        if loss is None:
+            raise ValueError(
+                "model is not callable; pass `objective=fn(model, batch)` or `loss=fn(model, batch)`"
+            )
+        objective, loss = loss, None
+
     if isinstance(model, functools.partial):
         model = eqx.Partial(model.func, *model.args, **model.keywords)
     prior_call = _prior_call(prior)
     pass_key = key is not None
-    if pass_key and not _accepts_key(model):
-        raise ValueError("key= is given, but the model takes no `key` keyword")
+    key_target = objective if objective is not None else model
+    if pass_key and not _accepts_key(key_target):
+        raise ValueError(
+            "key= is given, but the model/objective takes no `key` keyword"
+        )
 
     if mesh is not None and batched:
         raise ValueError("mesh and batched cannot be combined")
@@ -786,12 +810,19 @@ def fit(
         def constrain(r):
             return r
 
-    def objective(r, static, batch, key):
+    def eval_objective(r, static, batch, key):
         theta = constrain(r)
         m = layout.assemble(static, theta)
         kwargs = {"key": key} if pass_key else {}
-        output = m(**kwargs) if data is None else m(batch, **kwargs)
-        result = output if loss is None else loss(output, batch)
+        if objective is not None:
+            result = (
+                objective(m, **kwargs)
+                if data is None
+                else objective(m, batch, **kwargs)
+            )
+        else:
+            output = m(**kwargs) if data is None else m(batch, **kwargs)
+            result = output if loss is None else loss(output, batch)
         value, aux = result if isinstance(result, tuple) else (result, {})
         if prior is not None:
             shown = layout.present(theta)
@@ -843,11 +874,11 @@ def fit(
             )
         if accept is not None:
             raise ValueError("accept= is not supported with an optimistix minimiser")
-        stepper = _Optimistix(optimizer, objective, jit, vmap_axes)
+        stepper = _Optimistix(optimizer, eval_objective, jit, vmap_axes)
     else:
-        stepper = _Optax(optimizer, objective, jit, vmap_axes, accept)
+        stepper = _Optax(optimizer, eval_objective, jit, vmap_axes, accept)
 
-    evaluate = _compile(objective, 1, vmap_axes, jit)
+    evaluate = _compile(eval_objective, 1, vmap_axes, jit)
 
     if key is not None and jnp.issubdtype(jnp.asarray(key).dtype, jax.dtypes.prng_key):
         key = jax.random.key_data(key)

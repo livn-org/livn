@@ -460,3 +460,75 @@ def test_fit_supports_loss_none_and_freeze_for_grouped_models():
 
     with pytest.raises(ValueError, match="grouped params"):
         fit(_model(3.0), _quadratic, data=jnp.array([1.0]), freeze=("x",), steps=1)
+
+
+def test_fit_objective_on_diffrax_env_directly():
+    from livn.backend.diffrax import Env
+    from livn.io import GaussianProfile, Medium, PatternedLight
+    from livn.models.glif import GLIF
+    from livn.system import Monolayer
+
+    system = Monolayer(
+        total_cells=3,
+        area_kwargs={"x_range": (0.0, 200.0), "y_range": (0.0, 200.0)},
+        connectivity={"sigma": 40.0, "mean_degree": {"default": 0.0}},
+        seed=1,
+    )
+    spots = np.array([[0, 0.0, 0.0, 50.0], [1, 200.0, 0.0, 50.0]])
+    io = PatternedLight(
+        spots,
+        irradiance=jnp.array([1.0, 2.0]),
+        medium=Medium(optical=GaussianProfile(width=120.0)),
+    )
+    env = Env(
+        system,
+        model=GLIF(level=4, mechanism="escape", params={"bias": jnp.zeros(3)}),
+        io=io,
+    ).init()
+
+    coords = env.stimulus_coordinates()
+    target_bias = jnp.array([1.5, -0.5, 0.5])
+    target_gain = jnp.full((2, 3), 2.5)
+
+    def obj(e, batch):
+        g = e.io.cell_induction(coords)
+        return jnp.sum((e.module.bias - batch["bias"]) ** 2) + jnp.sum(
+            (g - batch["gain"]) ** 2
+        )
+
+    res = fit(
+        env,
+        objective=obj,
+        data={"bias": target_bias, "gain": target_gain},
+        params={
+            "bias": lambda e: e.module.bias,
+            "irradiance": lambda e: e.io.irradiance,
+            "width": lambda e: e.io.medium.optical.width,
+        },
+        transform={"irradiance": "log", "width": (30.0, 400.0)},
+        freeze=("width",),
+        optimizer={"bias": optax.adam(0.3), "irradiance": optax.adam(0.2)},
+        steps=40,
+    )
+    assert isinstance(res.model, Env)
+    assert float(res.history["loss"][-1]) < float(res.history["loss"][0])
+    np.testing.assert_allclose(np.asarray(res.model.module.bias), target_bias, atol=0.2)
+    assert float(res.model.io.medium.optical.width) == 120.0
+
+    # Non-callable pytree works with positional loss(model, batch) too
+    plain = fit(
+        {"w": jnp.array(3.0)},
+        lambda m, b: jnp.sum((m["w"] - b) ** 2),
+        data=jnp.array(1.0),
+        optimizer=optax.adam(0.3),
+        steps=45,
+    )
+    assert abs(float(plain.model["w"]) - 1.0) < 0.2
+
+    with pytest.raises(ValueError, match="not both"):
+        fit(
+            _model(1.0),
+            _quadratic,
+            objective=lambda m, b: jnp.array(0.0),
+            steps=1,
+        )
