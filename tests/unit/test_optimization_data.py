@@ -56,6 +56,74 @@ def _take(it, n):
     return [next(it) for _ in range(n)]
 
 
+def test_mapped_windows_preserve_resume_and_process_slices(make_pipe):
+    source = make_pipe(batch_size=12)
+    mapped = source.map(lambda window: window.context).map(lambda values: values + 2)
+    assert mapped.epoch_steps == source.epoch_steps
+    np.testing.assert_array_equal(mapped.batch(3), source.batch(3).context + 2)
+    parts = [next(mapped.iterate(3, process, 3)) for process in range(3)]
+    np.testing.assert_array_equal(np.concatenate(parts), mapped.batch(3))
+    np.testing.assert_array_equal(next(mapped.iterate(4, 0, 1)), mapped.batch(4))
+
+
+def test_counts_use_all_events_with_half_open_bins_before_padding(run_recording):
+    rec = run_recording(
+        Run(
+            channels={
+                "spikes": Events(
+                    ids=np.full(7, 7),
+                    times=np.array([0.0, 0.5, 1.0, 1.0, 2.0, 4.99, 5.0]),
+                    duration=10.0,
+                )
+            },
+            potential=Series(ids=np.array([0]), values=np.zeros((1, 100)), dt=0.1),
+            duration=10.0,
+        )
+    )
+    pipe = windows(
+        rec,
+        context=2,
+        gap=1,
+        prediction=2,
+        fs=1000,
+        batch_size=1,
+        starts="head",
+        split=None,
+        include=("counts", "spikes"),
+        max_spikes=1,
+    )
+    batch = pipe.batch(0)
+    np.testing.assert_array_equal(pipe.unit_ids, [7])
+    np.testing.assert_array_equal(batch.counts[0, :, 0], [2, 2, 1, 0, 1])
+    assert batch.spikes.shape == (1, 1, 1)
+    assert batch.unit_mask.all()
+    counts_only = windows(
+        rec,
+        context=2,
+        gap=1,
+        prediction=2,
+        fs=1000,
+        batch_size=1,
+        starts="head",
+        split=None,
+        include="counts",
+    ).batch(0)
+    assert counts_only.spikes is None
+    np.testing.assert_array_equal(counts_only.counts, batch.counts)
+
+
+def test_split_inputs_omits_gap_without_copying():
+    from livn.optimization.data import split_inputs
+
+    values = np.arange(24).reshape(2, 6, 2)
+    past, future = split_inputs(values, 2, gap_samples=1)
+    np.testing.assert_array_equal(past, values[:, :2])
+    np.testing.assert_array_equal(future, values[:, 3:])
+    assert np.shares_memory(values, past)
+    with pytest.raises(ValueError, match="exceed"):
+        split_inputs(values, 7)
+
+
 def test_the_same_seed_gives_the_same_windows_and_another_seed_does_not(make_pipe):
     a, b, c = make_pipe(seed=1), make_pipe(seed=1), make_pipe(seed=2)
     _same(a.batch(3), b.batch(3))

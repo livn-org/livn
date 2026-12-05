@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import dataclasses
 import inspect
 import json
@@ -24,8 +25,11 @@ __all__ = [
     "Stats",
     "Window",
     "Windows",
+    "leaky_step",
     "leaky_sum",
+    "split_inputs",
     "tm_resource",
+    "tm_step",
     "windows",
 ]
 
@@ -34,6 +38,7 @@ class Window(Conditions):
     context: Float[Array, "*batch timestep n_channels"] | None = None
     prediction: Float[Array, "*batch timestep n_channels"] | None = None
     spikes: Float[Array, "*batch n_units max_spikes"] | None = None
+    counts: Int[Array, "*batch timestep n_units"] | None = None
     unit_mask: Bool[Array, "*batch n_units"] | None = None
     channel_mask: Bool[Array, "*batch n_channels"] | None = None
     recording: Int[Array, " *batch"] | None = None
@@ -178,6 +183,8 @@ class _Windower:
         sortings=None,
         signal=True,
         frame_intervals=None,
+        counts=False,
+        event_times=True,
     ):
         self.recordings = recordings
         self.read_signal = signal
@@ -187,6 +194,7 @@ class _Windower:
         self.preprocess = tuple(preprocess)
         self.mask_bad = mask_bad
         self.spikes, self.inputs = spikes, inputs
+        self.counts, self.event_times = counts, event_times
         self.max_spikes = max_spikes
         self.unit_ids = unit_ids
         self.channel_units = False
@@ -418,6 +426,18 @@ class _Windower:
             out[row, : len(mine)] = mine
         return out
 
+    def bin_counts(self, item) -> np.ndarray:
+        r, segment = item["recording"], item["segment"]
+        times = self.store(r, segment).times
+        rows, _ = self.rows(r, segment)
+        fs = self.recordings[r].fs
+        edges = (item["start"] + np.arange(self.total + 1) * self.q) * (1e3 / fs)
+        bins = np.searchsorted(edges, times, side="right") - 1
+        keep = (bins >= 0) & (bins < self.total)
+        counts = np.zeros((self.total, len(self.unit_ids)), np.int32)
+        np.add.at(counts, (bins[keep], rows[keep]), 1)
+        return counts
+
     def draw(self, element: dict, rng: np.random.Generator) -> Window:
         item = self.item(element, rng)
         rec = self.recordings[item["recording"]]
@@ -433,7 +453,10 @@ class _Windower:
             if self.prediction:
                 out["prediction"] = x[self.context + self.gap :]
         if self.spikes:
-            out["spikes"] = self.events(item)
+            if self.event_times:
+                out["spikes"] = self.events(item)
+            if self.counts:
+                out["counts"] = self.bin_counts(item)
             out["unit_mask"] = self.rows(item["recording"], item["segment"])[1]
         if self.inputs:
             frames = _stimulus_at_sample(
@@ -579,6 +602,7 @@ class Windows:
         self.processes = processes
         self.unit_ids = unit_ids
         self.epoch_steps = epoch_steps
+        self._transforms: tuple[Callable, ...] = ()
 
     @property
     def stats(self) -> Stats:
@@ -587,7 +611,7 @@ class Windows:
 
     def batch(self, step: int) -> Window:
         """The full global batch of ``step``"""
-        return self._dataset.batch(self.batch_size)[int(step)]
+        return self._apply(self._dataset.batch(self.batch_size)[int(step)])
 
     def iterate(self, start_step: int = 0, process=None, processes=None):
         """This process's slice of the global batches of ``start_step``, ``start_step + 1``, ...
@@ -623,7 +647,29 @@ class Windows:
             stream = stream.mp_prefetch(
                 grain.MultiprocessingOptions(num_workers=self.processes)
             )
-        return iter(stream)
+        return map(self._apply, stream)
+
+    def _apply(self, batch):
+        for transform in self._transforms:
+            batch = transform(batch)
+        return batch
+
+    def map(self, transform):
+        if not callable(transform):
+            raise TypeError("transform must be callable")
+        result = copy.copy(self)
+        result._transforms = (*self._transforms, transform)
+        return result
+
+
+def split_inputs(inputs, context_samples: int, *, gap_samples: int = 0):
+    """Split [..., time, channels] inputs into context and future, omitting the gap."""
+    if inputs.ndim < 2 or context_samples < 0 or gap_samples < 0:
+        raise ValueError("inputs need time/channel axes and nonnegative lengths")
+    boundary = context_samples + gap_samples
+    if boundary > inputs.shape[-2]:
+        raise ValueError("context and gap exceed the input timeline")
+    return inputs[..., :context_samples, :], inputs[..., boundary:, :]
 
 
 def _select(recordings, split) -> list[tuple[int, int]]:
@@ -834,6 +880,11 @@ def windows(
             - ``"trace"``: ``Window.context`` and ``Window.prediction``, the signal
             - ``"spikes"``: ``Window.spikes``, ``(U, max_spikes)`` per unit of the recordings'
               spikes (their ground truth unless ``sorting`` is used), and ``Window.unit_mask``
+            - ``"counts"``: ``Window.counts``, integer ``(time, units)`` bins on the
+              target ``fs`` grid over context, gap and prediction. Bins are half-open;
+              all events are counted before event-time padding/truncation. Unit order
+              is ``Windows.unit_ids`` and availability is ``Window.unit_mask``. Store
+              coverage and recording validity restrict the entire window as for spikes.
             - ``"inputs"``: ``Window.inputs``, the delivered stimulus (``Recording.inputs``,
               strided to the target rate, not filtered) on the window's grid, as it reaches the
               sample. A channel whose calibration states a ``latency_ms`` has its edges delayed
@@ -847,7 +898,7 @@ def windows(
             - a mapping of :class:`livn.data.rsf.Sorting` fields to match
             - a list of these, one per store, merged into one
             - a callable ``f(recording) -> path | Sorting | list | None``.
-        max_spikes: Capacity of a unit's row in a window
+        max_spikes: Capacity of a unit's event-time row.
         mask_bad_channels: Zero the recording's bad channels and exclude them from ``CMR``;
             ``channel_mask`` says which are good
         batch_size: The GLOBAL batch size; a process takes ``batch_size / processes``
@@ -874,14 +925,14 @@ def windows(
     import jax  # noqa: F401  (grain batches windows as jax pytrees)
 
     include = (include,) if isinstance(include, str) else tuple(include)
-    unknown = sorted(set(include) - {"trace", "spikes", "inputs"})
+    unknown = sorted(set(include) - {"trace", "spikes", "counts", "inputs"})
     if unknown or not include:
         raise ValueError(
-            f"include names 'trace', 'spikes' and 'inputs', not {unknown or 'nothing'}"
+            f"include names 'trace', 'spikes', 'counts' and 'inputs', not {unknown or 'nothing'}"
         )
     trace, spikes, inputs = (
         "trace" in include,
-        "spikes" in include,
+        "spikes" in include or "counts" in include,
         "inputs" in include,
     )
     if not trace and (normalize is not None or preprocess):
@@ -961,7 +1012,7 @@ def windows(
 
     if sorting is not None and not spikes:
         raise ValueError(
-            "sorting= determines where Window.spikes come from, include 'spikes'"
+            "sorting= determines where Window.spikes come from, include 'spikes' or 'counts'"
         )
     chosen = {r for r, _ in selected}
     sortings = [
@@ -994,6 +1045,8 @@ def windows(
         sortings=sortings,
         signal=trace,
         frame_intervals=allowed,
+        counts="counts" in include,
+        event_times="spikes" in include,
     )
     if spikes:
         stores = [windower.store(r, s) for r, s in selected]
@@ -1065,95 +1118,78 @@ def _is_jax_value(x: Any) -> bool:
     return type(x).__module__.startswith(("jax", "jaxlib"))
 
 
-def leaky_sum(
-    counts: Any,
-    tau: Any,
-    dt: float = 1.0,
-    *,
-    init: Any = 0.0,
-) -> Any:
-    """Causal first-order leaky sum along axis 0: ``h_t = exp(-dt / tau) * h_{t-1} + x_t``."""
-    dt_f = max(float(dt), 1e-6)
-    if _is_jax_value(counts) or _is_jax_value(tau) or _is_jax_value(init):
-        import jax
+def _array_library(*values):
+    if any(_is_jax_value(value) for value in values):
         import jax.numpy as jnp
 
-        x = jnp.maximum(jnp.asarray(counts, dtype=jnp.float32), 0.0)
-        tau_arr = jnp.maximum(jnp.asarray(tau, dtype=jnp.float32), 1e-6)
-        a = jnp.exp(-dt_f / tau_arr)
-        if x.ndim == 1 and tau_arr.ndim >= 1:
-            x_in = x[:, None]
-            h0 = jnp.broadcast_to(jnp.asarray(init, dtype=jnp.float32), tau_arr.shape)
-        else:
-            x_in = x
-            h0 = jnp.broadcast_to(jnp.asarray(init, dtype=jnp.float32), x.shape[1:])
+        return jnp
+    return np
 
-        def body(h, c):
-            h_next = a * h + c
-            return h_next, h_next
 
-        _, out = jax.lax.scan(body, h0, x_in)
-        return out
+def leaky_step(state, counts, tau, dt=1.0):
+    xp = _array_library(state, counts, tau, dt)
+    decay = xp.exp(-xp.maximum(dt, 1e-6) / xp.maximum(xp.asarray(tau), 1e-6))
+    return decay * state + xp.maximum(counts, 0.0)
 
-    x = np.maximum(np.asarray(counts, dtype=np.float64), 0.0)
-    tau_arr = np.maximum(np.asarray(tau, dtype=np.float64), 1e-6)
-    a = np.exp(-dt_f / tau_arr)
-    if x.ndim == 1 and tau_arr.ndim >= 1:
-        x_in = x[:, None]
-        h = np.broadcast_to(np.asarray(init, dtype=np.float64), tau_arr.shape).copy()
+
+def tm_step(state, counts, u, tau, dt=1.0, *, scale=1.0):
+    xp = _array_library(state, counts, u, tau, dt, scale)
+    decay = xp.exp(-xp.maximum(dt, 1e-6) / xp.maximum(xp.asarray(tau), 1e-6))
+    load = xp.maximum(counts, 0.0) / xp.maximum(scale, 1e-6)
+    return (1.0 - (1.0 - state) * decay) * xp.exp(-xp.asarray(u) * load)
+
+
+def _filter_sequence(step, counts, initial, *, return_state):
+    if _is_jax_value(counts) or _is_jax_value(initial):
+        import jax
+
+        def advance(state, value):
+            state = step(state, value)
+            return state, state
+
+        final, values = jax.lax.scan(advance, initial, counts)
     else:
-        x_in = x
-        h = np.broadcast_to(np.asarray(init, dtype=np.float64), x.shape[1:]).copy()
-    out = np.empty((x.shape[0], *h.shape), dtype=np.float64)
-    for t in range(x.shape[0]):
-        h = a * h + x_in[t]
-        out[t] = h
-    return out
+        final = np.array(initial, copy=True)
+        values = np.empty((len(counts), *final.shape), dtype=final.dtype)
+        for index, value in enumerate(counts):
+            final = step(final, value)
+            values[index] = final
+    return (final, values) if return_state else values
+
+
+def leaky_sum(counts: Any, tau: Any, dt=1.0, *, init=0.0, return_state=False) -> Any:
+    """Causal leaky sum along axis 0, optionally returning ``(final_state, values)``."""
+    xp = _array_library(counts, tau, dt, init)
+    dtype = xp.float64 if xp is np else xp.float32
+    x, tau = xp.asarray(counts, dtype=dtype), xp.asarray(tau, dtype=dtype)
+    if x.ndim == 1 and tau.ndim >= 1:
+        x = x[:, None]
+        shape = tau.shape
+    else:
+        shape = x.shape[1:]
+    initial = xp.broadcast_to(xp.asarray(init, dtype=dtype), shape)
+    return _filter_sequence(
+        lambda state, value: leaky_step(state, value, tau, dt),
+        x,
+        initial,
+        return_state=return_state,
+    )
 
 
 def tm_resource(
-    counts: Any,
-    u: Any,
-    tau: Any,
-    dt: float = 1.0,
-    *,
-    scale: float = 1.0,
-    init: Any = 1.0,
+    counts: Any, u: Any, tau: Any, dt=1.0, *, scale=1.0, init=1.0, return_state=False
 ) -> Any:
-    """Causal population Tsodyks-Markram resource along axis 0:
-    ``r_t = (1 - (1 - r_{t-1}) * exp(-dt / tau)) * exp(-u * x_t / scale)``.
+    """Causal population TM resource, optionally ``(final_state, values)``.
+
+    ``r_t = (1 - (1-r_{t-1}) exp(-dt/tau)) exp(-u*x_t/scale)``.
     """
-    dt_f = max(float(dt), 1e-6)
-    sc = max(float(scale), 1e-6)
-    if (
-        _is_jax_value(counts)
-        or _is_jax_value(u)
-        or _is_jax_value(tau)
-        or _is_jax_value(init)
-    ):
-        import jax
-        import jax.numpy as jnp
-
-        x = jnp.maximum(jnp.asarray(counts, dtype=jnp.float32), 0.0)
-        u_arr = jnp.asarray(u, dtype=jnp.float32)
-        tau_arr = jnp.maximum(jnp.asarray(tau, dtype=jnp.float32), 1e-6)
-        e = jnp.exp(-dt_f / tau_arr)
-        r0 = jnp.broadcast_to(jnp.asarray(init, dtype=jnp.float32), x.shape[1:])
-
-        def body(r, c):
-            r_next = (1.0 - (1.0 - r) * e) * jnp.exp(-u_arr * (c / sc))
-            return r_next, r_next
-
-        _, out = jax.lax.scan(body, r0, x)
-        return out
-
-    x = np.maximum(np.asarray(counts, dtype=np.float64), 0.0)
-    u_arr = np.asarray(u, dtype=np.float64)
-    tau_arr = np.maximum(np.asarray(tau, dtype=np.float64), 1e-6)
-    e = np.exp(-dt_f / tau_arr)
-    r = np.broadcast_to(np.asarray(init, dtype=np.float64), x.shape[1:]).copy()
-    out = np.empty((x.shape[0], *r.shape), dtype=np.float64)
-    for t in range(x.shape[0]):
-        r = (1.0 - (1.0 - r) * e) * np.exp(-u_arr * (x[t] / sc))
-        out[t] = r
-    return out
+    xp = _array_library(counts, u, tau, dt, scale, init)
+    dtype = xp.float64 if xp is np else xp.float32
+    x = xp.asarray(counts, dtype=dtype)
+    initial = xp.broadcast_to(xp.asarray(init, dtype=dtype), x.shape[1:])
+    return _filter_sequence(
+        lambda state, value: tm_step(state, value, u, tau, dt, scale=scale),
+        x,
+        initial,
+        return_state=return_state,
+    )
