@@ -118,3 +118,7 @@ mask = events_to_mask(window.spikes, (T, C), dt=0.1, window=1.0, channel_radius=
 ## `smoothness`
 
 High-pass energy `mean((x − lowpass(x))²) / scale²` of a `(*batch, time, unit)` trace, with a Gaussian lowpass of `sigma`. It suppresses sample-scale ringing in a fitted current while leaving slow structure alone.
+
+## Exact observation likelihoods
+
+`livn.optimization.distributions` provides elementwise `poisson_log_prob(mean, targets)` and `normal_log_prob(mean, variance, targets)`, including normalizing constants. Unlike `losses.poisson_nll`, this includes exact log-factorial term and validates count support so integer targets work when differentiating the mean (counts per bin). `poisson_sample(mean, key=..., sample_shape=...)` and `normal_sample(mean, variance, key=..., sample_shape=...)` draw independent observations with leading sample axes.

@@ -9,6 +9,14 @@ except ImportError as e:
         "`pip install livn[optimization]`"
     ) from e
 
-from . import fit, losses, metrics, train, transforms
+from . import checkpoint, distributions, fit, losses, metrics, train, transforms
 
-__all__ = ["fit", "losses", "metrics", "train", "transforms"]
+__all__ = [
+    "checkpoint",
+    "distributions",
+    "fit",
+    "losses",
+    "metrics",
+    "train",
+    "transforms",
+]

@@ -75,6 +75,10 @@ def loss(model, window, key):
 
 For a chronological holdout within a segment, pass native frame intervals keyed by (recording index, segment index). For example, use `frame_intervals={(0, 0): [(0, cut)]}` for training and `frame_intervals={(0, 0): [(cut, end)]}` for validation. The context, gap and prediction must fit inside one interval and one valid span. Preprocessing pads at the boundary. The restriction also applies to custom starts and fitted normalisation statistics.
 
+`Windows.map(transform)` returns a new lazy pipeline that transforms each batch. Transforms must be pure and preserve the leading batch axis. `split_inputs(inputs, context_samples, gap_samples=0)` returns aligned past/future slices without resampling; note that lengths here are sample counts, not durations.
+
+With `include=("counts", "inputs")`, `Window.counts` holds integer counts on the `fs` grid across context, gap and prediction. Bins are half-open and count every stored event before the `max_spikes` event-time capacity limit. `Windows.unit_ids` defines column order and `Window.unit_mask` distinguishes absent units from observed zeros.
+
 ## Parameters
 
 `params` denotes the trainable variables and how they are written back into `model`:
@@ -100,6 +104,8 @@ fit(
                "medium": group_chain(1e-3, trust_region=0.05)},
 )
 ```
+
+Plain `fit` continues to train inexact Python scalars by default. Use `params=select(model, arrays_only=True, exclude=lambda m: m.buffers)` to build a boolean parameter mask that excludes both Python scalar settings and the chosen buffer leaves, removing optimizer state and weight decay too. 
 
 ## Transforms
 
@@ -180,6 +186,22 @@ for i in range(len(cells)):
 A callback is any object with `on_fit_start(state)`, `on_step_end(step, state, metrics) -> stop?` and `on_fit_end(state)`; `metrics` has `step`, `loss`, `raw` (the evaluated point), `aux`, `grad_norm`, `nan_grads`, `stepped` and `batched`.
 
 `EqxCheckpointer(dir, every, keep)` writes `(theta, opt_state, step, key)` atomically plus a JSON manifest. `fit(..., checkpoint=dir)` resumes from the latest checkpoint and runs to `steps` in total; pipelines are addressed by step, so they resume with no iterator state. A callback's `state_dict()` / `load_state_dict(d)` travel in the manifest under `callbacks` (`Best`, `EarlyStopping`, `NaNGuard`, `Validate`); a resumed fit reloads them instead of resetting. `Best.raw` is not stored and is `None` after a resume until it improves.
+
+## Exporting a fitted model
+
+Training checkpoints above resume optimization. For a standalone model artifact, use:
+
+```python
+from livn.optimization.checkpoint import save_model, load_model
+
+architecture = {"model": "my_model", "version": 1, "width": 32}
+save_model("model.npz", result.model, {"training_data": "dataset-id"},
+           architecture=architecture)
+restored, metadata = load_model("model.npz", like=template,
+                                architecture=architecture)
+```
+
+`template` is constructed with trusted code so the artifacts only contain numeric leaves (including typed PRNG keys) and JSON. Loading checks structure, static fields, shapes, dtypes and per-leaf checksums. The optional architecture contract is compared exactly. Function bodies are not fingerprinted automatically so increment your architecture version when behaviour changes.
 
 ## Meshes and multiple nodes
 

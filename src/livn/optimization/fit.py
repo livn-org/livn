@@ -35,11 +35,19 @@ __all__ = [
 ]
 
 
-def select(model, where):
-    """A bool pytree selecting the trainable leaves of ``where(model)``."""
-    mask = jtu.tree_map(lambda _: False, model)
-    chosen = where(model)
-    return eqx.tree_at(where, mask, jtu.tree_map(eqx.is_inexact_array_like, chosen))
+def select(model, where=None, *, exclude=None, arrays_only=False):
+    predicate = eqx.is_inexact_array if arrays_only else eqx.is_inexact_array_like
+    if where is None:
+        mask = jtu.tree_map(predicate, model)
+    else:
+        mask = jtu.tree_map(lambda _: False, model)
+        mask = eqx.tree_at(where, mask, jtu.tree_map(predicate, where(model)))
+    if exclude is not None:
+        excluded = {id(leaf) for leaf in jtu.tree_leaves(exclude(model))}
+        mask = jtu.tree_map(
+            lambda selected, leaf: selected and id(leaf) not in excluded, mask, model
+        )
+    return mask
 
 
 class Step(NamedTuple):
@@ -332,7 +340,11 @@ _NOT_A_SELECTION = object()
 class _Layout:
     def __init__(self, model, params, freeze: Collection[str] = ()):
         self.leaves, self.treedef = jtu.tree_flatten(model)
-        self.grouped = isinstance(params, dict)
+        parameter_leaves, parameter_tree = jtu.tree_flatten(params)
+        is_mask = parameter_tree == self.treedef and all(
+            isinstance(flag, (bool, np.bool_)) for flag in parameter_leaves
+        )
+        self.grouped = isinstance(params, dict) and not is_mask
         self.train: dict = {}  # group -> indices of the leaves that train
         self.chosen: dict = {}  # group -> (treedef, indices) of what its selector returns
         self._slots = None
