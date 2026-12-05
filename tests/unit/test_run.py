@@ -559,3 +559,14 @@ def test_current_carries_its_sections():
         np.array([0, 0]), np.zeros((2, 2)), dt=0.5, sections=np.array(["soma", "dend"])
     )
     np.testing.assert_array_equal(run.current_sections, ["soma", "dend"])
+
+
+def test_state_preserved_by_concat_and_dropped_by_slice_and_merge():
+    s1 = np.array([[1.0, 2.0]])
+    s2 = np.array([[3.0, 4.0]])
+    a = Run(duration=10.0, state=s1)
+    b = Run(t0=10.0, duration=10.0, state=s2)
+
+    assert a.concat(b).state is s2
+    assert a.slice(0.0, 5.0).state is None
+    assert a.merge(Run(duration=10.0, state=s2)).state is None

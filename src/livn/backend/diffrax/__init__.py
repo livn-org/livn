@@ -484,7 +484,7 @@ class Env(EnvProtocol):
 
         record = self.recording()
 
-        it, tt, iv, v, im, mp, _yT, states = self.module.run(
+        it, tt, iv, v, im, mp, yT, states = self.module.run(
             input_current=input_current,
             noise=self._noise,
             t0=t0,
@@ -499,7 +499,7 @@ class Env(EnvProtocol):
 
         as_gid = self._module_index_to_gid
 
-        run = Run(t0=t0, duration=duration)
+        run = Run(t0=t0, duration=duration, state=yT)
         if "spikes" in record:
             run = run.add_spikes(
                 as_gid(it), tt, padded=getattr(self.module, "padded_spikes", False)
@@ -601,18 +601,22 @@ def _env_tree_flatten(env):
     flat_io = jax.tree_util.tree_leaves(env.io)
     io_is_pytree = not (len(flat_io) == 1 and flat_io[0] is env.io)
 
+    weights_is_array = isinstance(env._weights, (np.ndarray, jax.Array))
+
     children = (
         module_params,
         env.key,
         env._noise,
         env.system if system_is_pytree else None,
         env.io if io_is_pytree else None,
+        env._weights if weights_is_array else None,
     )
     aux = (
         module_static,
         None if system_is_pytree else env.system,
         system_is_pytree,
-        env._weights,
+        None if weights_is_array else env._weights,
+        weights_is_array,
         env.model,
         None if io_is_pytree else env.io,
         io_is_pytree,
@@ -640,12 +644,13 @@ def _env_tree_flatten(env):
 
 
 def _env_tree_unflatten(aux, children):
-    module_params, key, noise, system_child, io_child = children
+    module_params, key, noise, system_child, io_child, weights_child = children
     (
         module_static,
         system_aux,
         system_is_trainable,
-        weights,
+        weights_aux,
+        weights_is_array,
         model,
         io_aux,
         io_is_pytree,
@@ -661,6 +666,7 @@ def _env_tree_unflatten(aux, children):
 
     system = system_child if system_is_trainable else system_aux
     io = io_child if io_is_pytree else io_aux
+    weights = weights_child if weights_is_array else weights_aux
 
     if module_params is not None and module_static is not None:
         module = eqx.combine(module_params, module_static)

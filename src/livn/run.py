@@ -453,6 +453,7 @@ class Run:
     t0: float = 0.0
     duration: float | None = None
     potential: Series | None = None
+    state: Any = None
 
     # -- construction ----------------------------------------------------
 
@@ -723,6 +724,7 @@ class Run:
             t0=self.t0,
             duration=duration,
             potential=potential,
+            state=other.state,
         )
 
     def merge(self, other: Run) -> Run:
@@ -903,18 +905,19 @@ def _series_unflatten(aux, children) -> Series:
 
 def _run_flatten(run: Run):
     names = tuple(run.channels)
-    children = (*(run.channels[name] for name in names), run.potential)
+    children = (*(run.channels[name] for name in names), run.potential, run.state)
     return children, (names, run.t0, run.duration)
 
 
 def _run_unflatten(aux, children) -> Run:
     names, t0, duration = aux
-    *channels, potential = children
+    *channels, potential, state = children
     return Run(
         channels=dict(zip(names, channels, strict=False)),
         t0=t0,
         duration=duration,
         potential=potential,
+        state=state,
     )
 
 

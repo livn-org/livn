@@ -160,6 +160,13 @@ def coupled_sections(neuron_coordinates, cell_induction, dense: bool = False):
     """`(gids, sections, keep)` for non-zero columns."""
     import numpy as _np
 
+    from livn.utils import is_traced
+
+    if dense and is_traced(cell_induction):
+        gids, sections = section_labels(neuron_coordinates)
+        keep = _np.arange(len(gids), dtype=_np.int64)
+        return gids, sections, keep
+
     induction = _np.asarray(cell_induction)
     n_rows = len(_np.asarray(neuron_coordinates))
 
