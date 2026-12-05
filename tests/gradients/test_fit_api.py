@@ -7,6 +7,8 @@ pytest.importorskip("jax")
 pytest.importorskip("optax")
 pytest.importorskip("optimistix")
 
+import equinox as eqx
+import jax
 import jax.numpy as jnp
 import optax
 import optimistix as optx
@@ -407,3 +409,54 @@ def test_best_tracks_each_problem_of_a_batched_optimistix_fit():
     seen = result.history["loss"][:, :-1]
     np.testing.assert_allclose(best.loss, seen.min(axis=1), rtol=1e-6)
     np.testing.assert_array_equal(best.step, seen.argmin(axis=1))
+
+
+class _EnergyModel(eqx.Module):
+    theta: dict[str, jax.Array]
+
+    def __call__(self, target):
+        loss = jnp.sum((self.theta["a"] - target) ** 2) + jnp.sum(
+            (self.theta["b"] - target) ** 2
+        )
+        return loss, {"a": self.theta["a"]}
+
+
+def test_fit_supports_loss_none_and_freeze_for_grouped_models():
+    m = _EnergyModel(theta={"a": jnp.array(3.0), "b": jnp.array(-2.0)})
+    opt = {"a": optax.adam(0.3), "b": optax.adam(0.3)}
+    tr = {"a": "identity", "b": "identity"}
+
+    result = fit(
+        m,
+        data=jnp.array(1.0),
+        params=lambda mod: mod.theta,
+        freeze=("b",),
+        transform=tr,
+        optimizer=opt,
+        steps=40,
+    )
+    assert set(result.theta) == {"a"}
+    assert float(result.model.theta["b"]) == -2.0
+    assert abs(float(result.model.theta["a"]) - 1.0) < 0.2
+    assert "a" in result.history["aux"]
+
+    with pytest.raises(KeyError, match="unknown parameter groups"):
+        fit(
+            m,
+            data=jnp.array(1.0),
+            params=lambda mod: mod.theta,
+            freeze=("typo",),
+            steps=1,
+        )
+
+    with pytest.raises(ValueError, match="every parameter group"):
+        fit(
+            m,
+            data=jnp.array(1.0),
+            params=lambda mod: mod.theta,
+            freeze=("a", "b"),
+            steps=1,
+        )
+
+    with pytest.raises(ValueError, match="grouped params"):
+        fit(_model(3.0), _quadratic, data=jnp.array([1.0]), freeze=("x",), steps=1)

@@ -4,7 +4,7 @@ import functools
 import inspect
 import itertools
 import operator
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
@@ -330,7 +330,7 @@ _NOT_A_SELECTION = object()
 
 
 class _Layout:
-    def __init__(self, model, params):
+    def __init__(self, model, params, freeze: Collection[str] = ()):
         self.leaves, self.treedef = jtu.tree_flatten(model)
         self.grouped = isinstance(params, dict)
         self.train: dict = {}  # group -> indices of the leaves that train
@@ -359,6 +359,19 @@ class _Layout:
                 self._add(None, got)
                 self.train[None] = sorted(self.train[None])
                 del self.chosen[None]
+
+        frozen = frozenset(freeze or ())
+        if frozen:
+            if not self.grouped:
+                raise ValueError("freeze= requires grouped params")
+            unknown = sorted(frozen - set(self.train), key=str)
+            if unknown:
+                raise KeyError(f"freeze names unknown parameter groups: {unknown}")
+            for label in frozen:
+                del self.train[label]
+                self.chosen.pop(label, None)
+            if not self.train:
+                raise ValueError("freeze cannot exclude every parameter group")
 
         taken: set = set()
         for indices in self.train.values():
@@ -642,10 +655,11 @@ def _prior_call(prior):
 
 def fit(
     model,
-    loss,
+    loss: Callable | None = None,
     *,
     data=None,
     params=None,
+    freeze: Collection[str] = (),
     transform=None,
     prior=None,
     optimizer=None,
@@ -663,14 +677,16 @@ def fit(
 
     ``model`` holds the trainable leaves and is the forward map that each step computes
     ``output = model(batch)`` (``model()`` without ``data``; ``model(batch, key=...)`` when ``key``
-    is given and the callable takes one) and then ``loss(output, batch)``. A ``functools.partial``
-    is converted on entry to the pytree ``equinox.Partial``.
+    is given and the callable takes one) and then ``loss(output, batch)`` (or uses ``output``
+    directly as ``scalar`` / ``(scalar, aux_dict)`` when ``loss is None``). A
+    ``functools.partial`` is converted on entry to the pytree ``equinox.Partial``.
 
     Args:
         model: the callable pytree being fitted: a partial of an ``Env``, an inverse model, an
             IO stack ...
         loss: ``loss(output, batch) -> scalar`` or ``(scalar, aux_dict)``; ``output`` is what
-            ``model`` returned. ``aux`` reaches callbacks and the history.
+            ``model`` returned. ``aux`` reaches callbacks and the history. When ``None``,
+            ``model``'s output is used directly as the scalar loss (or ``(scalar, aux_dict)``).
         data: what ``model`` is called on and ``loss`` compares against, as ``batch``.
 
             - ``None``
@@ -700,6 +716,9 @@ def fit(
               names another group is an error.
             - a selector on its own: the same, so one that returns a dict is a dict of groups.
 
+        freeze: group names to hold fixed (requires grouped ``params``). Frozen groups move into
+            the static partition (zero gradient, no optimizer state) and are automatically dropped
+            from ``optimizer`` and ``transform`` dicts.
         transform: bijectors the optimizer steps through, ``{name: "log"|"logit"|(lo, hi)|
             Bijector}``. Names are group labels (or entries of theta when ``params`` is not a
             dict of groups); ``"bounded"`` needs its box, ``(lo, hi)`` or
@@ -749,9 +768,12 @@ def fit(
     if mesh is not None:
         mesh = _auto(mesh)
 
-    layout = _Layout(model, params)
+    frozen = frozenset(freeze or ())
+    layout = _Layout(model, params, freeze=frozen)
     static, raw = layout.split()
 
+    if isinstance(transform, dict) and frozen:
+        transform = {k: v for k, v in transform.items() if k not in frozen}
     if transform:
         _check_transform(raw, transform)
 
@@ -769,7 +791,7 @@ def fit(
         m = layout.assemble(static, theta)
         kwargs = {"key": key} if pass_key else {}
         output = m(**kwargs) if data is None else m(batch, **kwargs)
-        result = loss(output, batch)
+        result = output if loss is None else loss(output, batch)
         value, aux = result if isinstance(result, tuple) else (result, {})
         if prior is not None:
             shown = layout.present(theta)
@@ -791,6 +813,8 @@ def fit(
     if optimizer is None:
         optimizer = optax.adam(1e-2)
     if isinstance(optimizer, dict):
+        if frozen:
+            optimizer = {k: v for k, v in optimizer.items() if k not in frozen}
         if not layout.grouped or set(optimizer) != set(raw):
             raise ValueError(
                 f"optimizer groups {sorted(optimizer, key=str)} must match params groups "
