@@ -318,3 +318,26 @@ def test_patterned_light_explicit_gain():
         PatternedLight(spots, gain=np.ones((3, 3)))
     with pytest.raises(ValueError, match="coordinate columns"):
         light.cell_induction(coords[:2])
+
+
+def test_patterned_light_gaussian_profile_and_per_spot_irradiance():
+    import pytest
+
+    from livn.io import GaussianProfile, Medium, PatternedLight
+
+    spots = np.array([[0, 0.0, 0.0, 50.0], [1, 200.0, 0.0, 50.0]])
+    coords = np.array([[0, 0.0, 0.0, 0.0], [1, 100.0, 0.0, 0.0], [2, 200.0, 0.0, 0.0]])
+    irr = np.array([2.0, 4.0])
+    light = PatternedLight(
+        spots, irradiance=irr, medium=Medium(optical=GaussianProfile(width=100.0))
+    )
+    expected = irr[:, None] * np.exp(
+        -((coords[None, :, 1] - spots[:, None, 1]) ** 2) / (2.0 * 100.0**2)
+    )
+    np.testing.assert_allclose(light.cell_induction(coords), expected, rtol=1e-6)
+
+    restored = PatternedLight.from_json(light.as_json())
+    np.testing.assert_allclose(restored.cell_induction(coords), expected, rtol=1e-6)
+
+    with pytest.raises(ValueError, match="irradiance must be scalar or shape"):
+        PatternedLight(spots, irradiance=np.ones(3))

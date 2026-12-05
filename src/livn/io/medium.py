@@ -250,6 +250,17 @@ class GaussianBlur(Component):
         return 0.5 * (_erf((R - r) / scale) + _erf((R + r) / scale))
 
 
+class GaussianProfile(Component):
+    """Isotropic Gaussian spatial falloff ``exp(-r^2 / (2 * width^2))`` from each spot centre."""
+
+    width: float = 200.0
+
+    def spot_gain(self, offsets, radius):
+        r2 = np.sum(offsets**2, axis=-1)
+        w = np.maximum(self.width, 1e-6)
+        return np.exp(-r2 / (2.0 * w * w))
+
+
 class Medium(Module):
     electrical: ElectricalMedium | None
     optical: OpticalMedium | None
@@ -305,6 +316,7 @@ __all__ = [
     "DispersivePointSource",
     "ElectricalMedium",
     "GaussianBlur",
+    "GaussianProfile",
     "KubelkaMunk",
     "Medium",
     "OpticalMedium",
