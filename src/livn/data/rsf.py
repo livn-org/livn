@@ -3867,7 +3867,18 @@ class RsfRecording:
             return None
         with _open_text(path, storage=self._storage) as f:
             if name.endswith((".jsonl", ".ndjson")):
-                return [json.loads(line) for line in f if line.strip()]
+                lines = f.read().splitlines()
+                out = []
+                for i, line in enumerate(lines):
+                    if not line.strip():
+                        continue
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        if self.growing and i == len(lines) - 1:
+                            break
+                        raise
+                return out
             return json.load(f)
 
     def ext_path(self, producer: str, name: str = "") -> str:

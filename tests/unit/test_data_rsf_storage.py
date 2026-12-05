@@ -178,3 +178,16 @@ def test_extensions_read_locally_the_same(session, remote):
     assert local.ext("acme", "closed-loop/a.jsonl") == [{"t": 1}, {"t": 2}]
     with local.open_ext("acme", "stats.json", "r") as f:
         assert json.load(f) == {"n": 3}
+
+
+def test_growing_ext_jsonl_tolerates_torn_last_line(session):
+    ext = os.path.join(session, "traces.zarr", "rsf", "ext", "acme")
+    os.makedirs(ext, exist_ok=True)
+    with open(os.path.join(ext, "live.jsonl"), "w") as f:
+        f.write('{"a": 1}\n{"b": 2}\n{"torn')
+    assert RsfRecording(session, growing=True).ext("acme", "live.jsonl") == [
+        {"a": 1},
+        {"b": 2},
+    ]
+    with pytest.raises(ValueError):
+        RsfRecording(session, growing=False).ext("acme", "live.jsonl")
