@@ -151,10 +151,10 @@ case "$cmd" in
     status=0
     echo "=== fast tier: no backend ==="
     # shellcheck disable=SC2086
-    env JAX_PLATFORMS=cpu LIVN_BACKEND= pytest tests/unit -n auto $pytest_args || status=$?
+    env JAX_PLATFORMS=cpu LIVN_BACKEND= pytest tests/unit -n auto -m "not slow and not extended" $pytest_args || status=$?
     echo "=== fast tier: diffrax ==="
     # shellcheck disable=SC2086
-    env JAX_PLATFORMS=cpu LIVN_BACKEND=diffrax pytest tests/unit $pytest_args || status=$?
+    env JAX_PLATFORMS=cpu LIVN_BACKEND=diffrax pytest tests/unit -m "not slow and not extended" $pytest_args || status=$?
     exit $status
     ;;
 

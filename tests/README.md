@@ -15,7 +15,7 @@ distinct solver configurations, and every one of them costs more than it takes
 to run. Sharing modules across tests is the lever, not making the tests smaller.
 
 ```bash
-tests/cli fast                      # unit, under no backend and under diffrax
+tests/cli fast                      # unit except extended/slow, no backend and diffrax
 tests/cli verify --backend neuron   # every tier, one backend
 tests/cli verify                    # every tier, all three backends, serialized
 tests/cli verify --slow             # including the long reference comparisons
@@ -106,6 +106,15 @@ The exception is `@pytest.mark.traces`, for the handful of tests whose subject
 *is* the traced path (`Run` surviving `jit`, `Stimulus.to_array` under trace).
 Their traces are tiny, and the marker keeps the exceptions countable.
 
+`fast` excludes `extended` tests as well as `slow` tests. The expensive RSF
+case matrix, worker-process checks and graph split-invariance checks are
+`extended`; representative RSF round trips, recording windows and pinned
+graphs remain in fast. `verify` still includes `extended` tests without
+needing `--slow`, including the backend CI jobs on scheduled and manual
+runs. Push and pull-request CI run only the reduced fast selection. Mark individual tests or classes with
+`@pytest.mark.extended`, or a whole module with
+`pytestmark = pytest.mark.extended`.
+
 ## mpiexec tests are batched
 
 Tests marked `mpiexec` with the same rank count run in *one* subprocess rather
@@ -183,6 +192,8 @@ compiled graph, so changing the model simply misses rather than going stale.
   entry, since asking could only return True. Adding a member is backward
   compatible (absent reads as unsupported); removing one is not, because
   `supports()` raises on an unknown name rather than skipping.
+- `extended` — additional coverage excluded only by `fast`; included in ordinary
+  `verify` and scheduled/manual backend CI.
 - `slow` — a long reference comparison. Deselected by default; `--slow` includes them.
 - `traces` — fast-tier budget exemption, above.
 

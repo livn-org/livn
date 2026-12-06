@@ -56,6 +56,7 @@ def _take(it, n):
     return [next(it) for _ in range(n)]
 
 
+@pytest.mark.extended
 def test_mapped_windows_preserve_resume_and_process_slices(make_pipe):
     source = make_pipe(batch_size=12)
     mapped = source.map(lambda window: window.context).map(lambda values: values + 2)
@@ -152,6 +153,7 @@ def test_batches_are_fixed_shape_float32(make_pipe):
 
 
 @pytest.mark.parametrize("processes", [1, 2, 3, 4])
+@pytest.mark.extended
 def test_process_slices_concatenate_to_the_global_batch(processes, make_pipe):
     pipe = make_pipe(batch_size=12, include=("trace", "spikes"))
     its = [pipe.iterate(0, p, processes) for p in range(processes)]
@@ -168,6 +170,7 @@ def test_process_slices_concatenate_to_the_global_batch(processes, make_pipe):
 
 
 @pytest.mark.parametrize("processes", [1, 2, 3])
+@pytest.mark.extended
 def test_resuming_at_a_step_replays_the_same_batches(processes, make_pipe):
     pipe = make_pipe(batch_size=12)
     full = _take(pipe.iterate(0, 0, processes), 5)
@@ -181,11 +184,13 @@ def test_a_batch_that_does_not_divide_is_refused(make_pipe):
         make_pipe(batch_size=10).iterate(0, 0, 4)
 
 
+@pytest.mark.extended
 def test_the_process_defaults_come_from_jax(make_pipe):
     pipe = make_pipe()
     _same(next(pipe.iterate()), pipe.batch(0))
 
 
+@pytest.mark.extended
 def test_worker_processes_give_the_same_batches(make_pipe):
     pipe, workers = make_pipe(), make_pipe(processes=2)
     _same(next(workers.iterate(1, 0, 1)), pipe.batch(1))
@@ -550,6 +555,7 @@ def test_inputs_of_rsf_sessions_come_from_their_stimulus_events(
         np.testing.assert_allclose(got, want)
 
 
+@pytest.mark.extended
 def test_window_inputs_arrive_after_the_latency_a_calibration_states(
     tmp_path, physical_session, rsf_note
 ):
@@ -699,7 +705,14 @@ def _pipe(path, **kw):
     return windows(RsfRecording(path), **kw)
 
 
-@pytest.mark.parametrize("sorting", ["live", "sortings/live.zarr", "LIVE"])
+@pytest.mark.parametrize(
+    "sorting",
+    [
+        "live",
+        pytest.param("sortings/live.zarr", marks=pytest.mark.extended),
+        pytest.param("LIVE", marks=pytest.mark.extended),
+    ],
+)
 def test_channel_store_windows_have_a_row_per_channel_inside_its_coverage(
     detected_session, sorting
 ):
@@ -721,6 +734,7 @@ def test_channel_store_windows_have_a_row_per_channel_inside_its_coverage(
             np.testing.assert_allclose(got, want, atol=1e-4)
 
 
+@pytest.mark.extended
 def test_a_store_holding_some_rows_marks_the_others_unknown(tmp_path, physical_session):
     pytest.importorskip("zarr", minversion="3")
     path = physical_session(str(tmp_path / "partial"), n_frames=T)
@@ -730,6 +744,7 @@ def test_a_store_holding_some_rows_marks_the_others_unknown(tmp_path, physical_s
     assert np.isinf(batch.spikes[:, 0]).all()
 
 
+@pytest.mark.extended
 def test_frames_before_the_learned_state_are_not_windowed(tmp_path, physical_session):
     pytest.importorskip("zarr", minversion="3")
     path = physical_session(str(tmp_path / "frozen"), n_frames=T)
@@ -738,6 +753,7 @@ def test_frames_before_the_learned_state_are_not_windowed(tmp_path, physical_ses
         assert (_pipe(path, sorting="live").batch(step).start >= 12_000).all()
 
 
+@pytest.mark.extended
 def test_a_store_without_coverage_is_taken_for_the_whole_segment(
     tmp_path, physical_session
 ):
@@ -749,6 +765,7 @@ def test_a_store_without_coverage_is_taken_for_the_whole_segment(
     assert starts[0] == 0 and starts[-1] == T - 50
 
 
+@pytest.mark.extended
 def test_a_selector_names_one_store_of_each_recording(detected_session):
     from livn.data.rsf import RsfRecording
     from livn.io.detection import threshold_method
@@ -771,6 +788,7 @@ def test_a_selector_names_one_store_of_each_recording(detected_session):
         )
 
 
+@pytest.mark.extended
 def test_a_list_of_stores_is_windowed_as_one_inside_their_coverages(
     tmp_path, physical_session
 ):
@@ -803,6 +821,7 @@ def test_a_list_of_stores_is_windowed_as_one_inside_their_coverages(
     assert _pipe(path, sorting=[a])._windower.sortings == [a]
 
 
+@pytest.mark.extended
 def test_stores_whose_coverage_overlaps_are_not_merged(tmp_path, physical_session):
     pytest.importorskip("zarr", minversion="3")
     path = physical_session(str(tmp_path / "overlap"), n_frames=T)
@@ -822,6 +841,7 @@ def test_a_sorting_needs_a_recording_with_stores(make_pipe):
         make_pipe(include=("trace", "spikes"), sorting="live")
 
 
+@pytest.mark.extended
 def test_coverage_with_no_room_for_a_window_is_refused(tmp_path, physical_session):
     pytest.importorskip("zarr", minversion="3")
     path = physical_session(str(tmp_path / "short"), n_frames=T)
@@ -830,6 +850,7 @@ def test_coverage_with_no_room_for_a_window_is_refused(tmp_path, physical_sessio
         _pipe(path, sorting="live")
 
 
+@pytest.mark.extended
 def test_a_window_policy_cannot_leave_the_coverage(detected_session):
     pipe = _pipe(
         detected_session,
@@ -840,6 +861,7 @@ def test_a_window_policy_cannot_leave_the_coverage(detected_session):
         pipe.batch(0)
 
 
+@pytest.mark.extended
 def test_worker_processes_read_the_store_the_parent_chose(detected_session):
     pipe = _pipe(detected_session, sorting="live")
     workers = _pipe(detected_session, sorting="live", processes=2)

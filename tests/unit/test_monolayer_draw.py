@@ -68,6 +68,7 @@ def test_graph_is_pinned(name):
     assert graph_digest(Monolayer(**CASES[name]())) == GOLDEN[name]
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize(
     ("columns", "threads"), [(2, 1), (7, 3), (2048, 1), (1949, 2), (64, 8)]
 )
