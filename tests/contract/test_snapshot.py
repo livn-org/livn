@@ -192,3 +192,89 @@ def test_a_snapshot_belongs_to_the_env_that_saved_it():
     snapshot.release()
     with pytest.raises(ValueError, match="released"):
         env.restore_state(snapshot)
+
+
+def _optical_pulse(
+    n_spots: int, spot_idx: int, duration: float, onset: float, width: float
+) -> np.ndarray:
+    n_steps = round(duration)
+    arr = np.zeros((n_steps, n_spots), dtype=np.float32)
+    i0 = round(onset)
+    i1 = min(n_steps, round(onset + width))
+    arr[i0:i1, spot_idx] = 1.0
+    return arr
+
+
+def test_optical_chr2_branches_and_spanning_pulse_restore_cleanly():
+    from livn.io import GaussianProfile, Medium, PatternedLight
+    from livn.models.rcsd import ReducedCalciumSomaDendrite
+    from livn.system import resolve
+    from testing import livn_test_system
+
+    xyz = np.asarray(resolve(livn_test_system()).neuron_coordinates)[:, 1:]
+    spots = np.array(
+        [
+            [0, float(xyz[0, 0]), float(xyz[0, 1]), 150.0],
+            [1, float(xyz[-1, 0]), float(xyz[-1, 1]), 150.0],
+        ]
+    )
+    io = PatternedLight(
+        spots, irradiance=25.0, medium=Medium(optical=GaussianProfile(width=200.0))
+    )
+    model = ReducedCalciumSomaDendrite(input_mode="irradiance", opsin="ChR2H134R")
+
+    gc.collect()
+    env = livn_test_env(model=model, io=io).init()
+    _OPEN_ENVS.append(env)
+    env.apply_model_defaults()
+    env.set_noise(NOISE)
+    env.record_spikes().record_voltage(dt=DT)
+
+    # Lead prefix with an active optical pulse so ChR2 photocycle state is non-trivial
+    lead_stim = env.cell_stimulus(_optical_pulse(2, 0, LEAD, onset=20.0, width=30.0))
+    lead = env.run(LEAD, lead_stim)
+    assert lead.spike_times.size > 0
+    snapshot = env.save_state()
+
+    stim_a = env.cell_stimulus(_optical_pulse(2, 0, AFTER, onset=10.0, width=25.0))
+    stim_b = env.cell_stimulus(_optical_pulse(2, 1, AFTER, onset=10.0, width=25.0))
+
+    straight_a = env.run(AFTER, stim_a)
+    assert straight_a.spike_times.size > 0
+
+    # Pollute state with another branch and clear(), then restore
+    env.run(25.0, stim_b)
+    env.clear()
+    env.run(15.0)
+    forked_a = env.restore_state(snapshot).run(AFTER, stim_a)
+    _assert_identical(straight_a, forked_a)
+
+    # Branch-order independence and distinct counterfactual responses
+    quiet = env.restore_state(snapshot).run(AFTER)
+    branch_b = env.restore_state(snapshot).run(AFTER, stim_b)
+    again_a = env.restore_state(snapshot).run(AFTER, stim_a)
+    again_quiet = env.restore_state(snapshot).run(AFTER)
+    _assert_identical(straight_a, again_a)
+    _assert_identical(quiet, again_quiet)
+    assert _differs(quiet, straight_a)
+    assert _differs(straight_a, branch_b)
+
+    # Alternate noise stream forks a distinct, reproducible branch
+    other = snapshot.noise_stream + 1
+    noisy_1 = env.restore_state(snapshot, noise_stream=other).run(AFTER, stim_a)
+    noisy_2 = env.restore_state(snapshot, noise_stream=other).run(AFTER, stim_a)
+    _assert_identical(noisy_1, noisy_2)
+    assert _differs(straight_a, noisy_1)
+
+    # Scheduled optical pulse spanning past the snapshot boundary
+    env.clear()
+    long_pulse = env.cell_stimulus(
+        _optical_pulse(2, 0, LEAD + AFTER, onset=LEAD - 10.0, width=40.0)
+    )
+    env.run(LEAD, long_pulse)
+    snap_mid = env.save_state()
+    straight_mid = env.run(AFTER)
+    env.clear()
+    env.run(15.0)
+    restored_mid = env.restore_state(snap_mid).run(AFTER)
+    _assert_identical(straight_mid, restored_mid)
