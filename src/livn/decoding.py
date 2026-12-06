@@ -1,3 +1,5 @@
+import contextlib
+import copy
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -221,6 +223,21 @@ class Pipe(Decoding):
 
     def clear(self):
         self._state.clear()
+
+    def save_state(self) -> dict:
+        return copy.deepcopy(self._state)
+
+    def restore_state(self, state: dict) -> None:
+        self._state = copy.deepcopy(state)
+        self._context.clear()
+
+    @contextlib.contextmanager
+    def isolated(self):
+        saved = self.save_state()
+        try:
+            yield self
+        finally:
+            self.restore_state(saved)
 
     def __call__(self, signal: Run, env=None):
         self._context.clear()
