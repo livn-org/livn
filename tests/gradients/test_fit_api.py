@@ -14,6 +14,7 @@ import optax
 import optimistix as optx
 from test_fit_loop import _model, _quadratic, _Tree
 
+from livn.io.optical import _USES_JAX
 from livn.optimization import losses
 from livn.optimization.fit import _prior_call, fit, stack
 from livn.optimization.train import Best, History, NaNGuard
@@ -462,6 +463,7 @@ def test_fit_supports_loss_none_and_freeze_for_grouped_models():
         fit(_model(3.0), _quadratic, data=jnp.array([1.0]), freeze=("x",), steps=1)
 
 
+@pytest.mark.skipif(not _USES_JAX, reason="the optical pytree needs a jax backend")
 def test_fit_objective_on_diffrax_env_directly():
     from livn.backend.diffrax import Env
     from livn.io import GaussianProfile, Medium, PatternedLight
@@ -515,7 +517,8 @@ def test_fit_objective_on_diffrax_env_directly():
     np.testing.assert_allclose(np.asarray(res.model.module.bias), target_bias, atol=0.2)
     assert float(res.model.io.medium.optical.width) == 120.0
 
-    # Non-callable pytree works with positional loss(model, batch) too
+
+def test_fit_accepts_a_non_callable_pytree_with_a_positional_loss():
     plain = fit(
         {"w": jnp.array(3.0)},
         lambda m, b: jnp.sum((m["w"] - b) ** 2),
@@ -525,6 +528,8 @@ def test_fit_objective_on_diffrax_env_directly():
     )
     assert abs(float(plain.model["w"]) - 1.0) < 0.2
 
+
+def test_fit_refuses_both_a_loss_and_an_objective():
     with pytest.raises(ValueError, match="not both"):
         fit(
             _model(1.0),

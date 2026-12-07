@@ -687,6 +687,11 @@ class Env(EnvProtocol):
                 dt=1.0,
             )
         else:
+            if not hasattr(self, "_stimulus_dt"):
+                self._stimulus_dt = stimulus.dt
+            elif not np.isclose(self._stimulus_dt, stimulus.dt, rtol=0.0, atol=1e-12):
+                raise ValueError("Stimulus dt mismatch; call clear() before rerunning")
+
             n_gids = len(self.system.gids)
             if stimulus.array.shape[-1] != n_gids and stimulus.gids is not None:
                 gid_to_idx = {int(g): i for i, g in enumerate(self.system.gids)}
@@ -703,12 +708,6 @@ class Env(EnvProtocol):
                     input_mode=stimulus.input_mode,
                     units=stimulus.units,
                 )
-
-        # Check for stimulus dt consistency across continued runs
-        if not hasattr(self, "_stimulus_dt"):
-            self._stimulus_dt = stimulus.dt
-        elif not np.isclose(self._stimulus_dt, stimulus.dt, rtol=0.0, atol=1e-12):
-            raise ValueError("Stimulus dt mismatch; call clear() before rerunning")
 
         # Left-pad stimulus to align with brian2's absolute time reference.
         # Brian2's TimedArray indexes from t=0 (simulation start), so for

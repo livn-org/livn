@@ -239,7 +239,7 @@ Use a `ComposedStimulus` for several stimuli in one run: `env.run(100, stimulus=
 
 ### Continuing simulation
 
-The simulation state persists between `run()` calls, allowing you to implement closed-loop experiments:
+On mutable backends (NEURON, brian2 and native), simulation state persists between `run()` calls, allowing you to implement closed-loop experiments:
 
 ```python
 # First 100ms: no stimulus
@@ -250,6 +250,13 @@ env.run(100, stimulus=stim)
 
 # Reset to t=0
 env.clear()
+```
+
+The immutable diffrax backend takes the previous run's state explicitly:
+
+```python
+first = env.run(100)
+second = env.run(100, stimulus=stim, t0=100, y0=first.state)
 ```
 
 ## The `__call__` interface

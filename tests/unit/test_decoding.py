@@ -451,6 +451,30 @@ class TestPipe:
         assert "Slice" in repr_str
         assert "MeanFiringRate" in repr_str
 
+    def test_isolated_preserves_prefix_state_across_branches(self):
+        def stateful_stage(signal, env, pipe=None):
+            seen = pipe.state.setdefault("seen", [])
+            seen.append(signal)
+            return list(seen)
+
+        pipe = Pipe(duration=10, stages=[stateful_stage])
+        pipe("prefix", None)
+        assert pipe.state["seen"] == ["prefix"]
+
+        saved = pipe.save_state()
+        with pipe.isolated():
+            out_a = pipe("branch_a", None)
+        with pipe.isolated():
+            out_b = pipe("branch_b", None)
+
+        assert out_a == ["prefix", "branch_a"]
+        assert out_b == ["prefix", "branch_b"]
+        assert pipe.state["seen"] == ["prefix"]
+
+        pipe("extra", None)
+        pipe.restore_state(saved)
+        assert pipe.state["seen"] == ["prefix"]
+
     def test_invalid_stage(self):
         from pydantic import ValidationError
 

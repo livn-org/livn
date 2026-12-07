@@ -107,6 +107,7 @@ markers = [
     "mpiexec: run this test under mpiexec (see testing/mpiexec.py)",
     "needs(*capabilities): skip unless the backend declares them (livn.types.Capability)",
     "slow: a long reference comparison, deselected by default",
+    "extended: additional coverage run by verify and CI, excluded from fast",
     "traces: the traced path is what this test is about (fast-tier budget exemption)",
 ]
 addopts = "--strict-markers -m 'not slow'"
