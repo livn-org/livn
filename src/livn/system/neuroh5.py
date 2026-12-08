@@ -442,15 +442,45 @@ if _H5_BACKEND == "neuroh5":
         x_index = coords_attr_info.get("X Coordinate", None)
         y_index = coords_attr_info.get("Y Coordinate", None)
         z_index = coords_attr_info.get("Z Coordinate", None)
-        for gid, cell_coords in coords_iter:
-            yield (
-                gid,
-                (
-                    cell_coords[x_index][0],
-                    cell_coords[y_index][0],
-                    cell_coords[z_index][0],
-                ),
-            )
+        if None not in (x_index, y_index, z_index):
+            for gid, cell_coords in coords_iter:
+                yield (
+                    gid,
+                    (
+                        cell_coords[x_index][0],
+                        cell_coords[y_index][0],
+                        cell_coords[z_index][0],
+                    ),
+                )
+            return
+
+        tree_attr_dict = scatter_read_cell_attributes(
+            filepath,
+            population,
+            namespaces=["Trees"],
+            mask={"X Coordinate", "Y Coordinate", "Z Coordinate", "SWC Type"},
+            return_type="tuple",
+            comm=comm,
+        )
+        tree_iter, tree_attr_info = tree_attr_dict["Trees"]
+        i_x = tree_attr_info.get("X Coordinate")
+        i_y = tree_attr_info.get("Y Coordinate")
+        i_z = tree_attr_info.get("Z Coordinate")
+        i_swc = tree_attr_info.get("SWC Type")
+        if None in (i_x, i_y, i_z):
+            return
+        for gid, data in tree_iter:
+            if i_swc is not None:
+                xyz = _first_soma_point(data[i_x], data[i_y], data[i_z], data[i_swc])
+            else:
+                xs = data[i_x]
+                xyz = (
+                    (float(xs[0]), float(data[i_y][0]), float(data[i_z][0]))
+                    if len(xs) > 0
+                    else None
+                )
+            if xyz is not None:
+                yield int(gid), xyz
 
     def coordinate_array(
         filepath: str,
@@ -714,21 +744,61 @@ else:  # h5pyd or pyfive using _open_h5 + generic readers
         f = _open_h5(filepath)
         pop_ranges = _h5_read_population_ranges(f)
         pop_start = pop_ranges[population][0]
-        items, attr_info = _h5_read_cell_attributes_tuple(
-            f, pop_start, population, "Generated Coordinates"
-        )
-        x_index = attr_info.get("X Coordinate", None)
-        y_index = attr_info.get("Y Coordinate", None)
-        z_index = attr_info.get("Z Coordinate", None)
-        for gid, cell_coords in items:
-            yield (
-                gid,
-                (
-                    cell_coords[x_index][0],
-                    cell_coords[y_index][0],
-                    cell_coords[z_index][0],
-                ),
+        pop_group = f["Populations"][population]
+        if "Generated Coordinates" in pop_group:
+            items, attr_info = _h5_read_cell_attributes_tuple(
+                f, pop_start, population, "Generated Coordinates"
             )
+            x_index = attr_info.get("X Coordinate", None)
+            y_index = attr_info.get("Y Coordinate", None)
+            z_index = attr_info.get("Z Coordinate", None)
+            if None not in (x_index, y_index, z_index):
+                for gid, cell_coords in items:
+                    yield (
+                        gid,
+                        (
+                            cell_coords[x_index][0],
+                            cell_coords[y_index][0],
+                            cell_coords[z_index][0],
+                        ),
+                    )
+                return
+
+        if "Trees" not in pop_group:
+            return
+        attrs = _h5_read_cell_attributes(
+            f,
+            pop_start,
+            population,
+            "Trees",
+            mask={"X Coordinate", "Y Coordinate", "Z Coordinate", "SWC Type"},
+        )
+        for gid in sorted(attrs.keys()):
+            data = attrs[gid]
+            if not all(
+                k in data for k in ("X Coordinate", "Y Coordinate", "Z Coordinate")
+            ):
+                continue
+            if "SWC Type" in data:
+                xyz = _first_soma_point(
+                    data["X Coordinate"],
+                    data["Y Coordinate"],
+                    data["Z Coordinate"],
+                    data["SWC Type"],
+                )
+            else:
+                xs = data["X Coordinate"]
+                xyz = (
+                    (
+                        float(xs[0]),
+                        float(data["Y Coordinate"][0]),
+                        float(data["Z Coordinate"][0]),
+                    )
+                    if len(xs) > 0
+                    else None
+                )
+            if xyz is not None:
+                yield int(gid), xyz
 
     def coordinate_array(
         filepath: str,

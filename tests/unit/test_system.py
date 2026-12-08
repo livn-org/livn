@@ -194,6 +194,47 @@ class TestSystemWithPyfive:
             assert coords.shape[1] == 4
             assert coords.shape[0] == system.population_count(pop)
 
+    def test_coordinate_array_falls_back_to_tree_soma(self, cells_filepath, tmp_path):
+        import shutil
+
+        import h5py
+
+        from livn.system.neuroh5 import coordinate_array
+
+        dst = str(tmp_path / "cells_trees_only.h5")
+        shutil.copy(cells_filepath, dst)
+        with h5py.File(dst, "r+") as f:
+            pop = next(iter(f["Populations"].keys()))
+            pop_group = f["Populations"][pop]
+            if "Generated Coordinates" in pop_group:
+                del pop_group["Generated Coordinates"]
+
+        # missing both Generated Coordinates and Trees -> empty array
+        empty = coordinate_array(dst, pop)
+        assert empty.shape == (0, 4)
+
+        with h5py.File(dst, "r+") as f:
+            trees = f["Populations"][pop].create_group("Trees")
+            cell_index = np.array([0, 1], dtype=np.uint32)
+            ptr = np.array([0, 2, 3], dtype=np.uint64)
+            for name, values in {
+                "X Coordinate": np.array([1.0, 10.0, 40.0], dtype=np.float32),
+                "Y Coordinate": np.array([2.0, 20.0, 50.0], dtype=np.float32),
+                "Z Coordinate": np.array([3.0, 30.0, 60.0], dtype=np.float32),
+                "SWC Type": np.array([3, 1, 1], dtype=np.int32),
+            }.items():
+                grp = trees.create_group(name)
+                grp.create_dataset("Cell Index", data=cell_index)
+                grp.create_dataset("Attribute Pointer", data=ptr)
+                grp.create_dataset("Attribute Value", data=values)
+
+        coords = coordinate_array(dst, pop)
+        assert coords.shape == (2, 4)
+        np.testing.assert_allclose(
+            coords[:, 1:],
+            [[10.0, 20.0, 30.0], [40.0, 50.0, 60.0]],
+        )
+
     def test_neuron_coordinates(self, system_dir):
         from livn.system import NeuroH5System
 
