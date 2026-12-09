@@ -2453,6 +2453,103 @@ def _write_table_store(zarr, store: str, name: str, table: dict) -> None:
             root[column].attrs.update(attributes)
 
 
+def _default_sources(env, sources: Sequence[int] | None) -> list[int]:
+    if sources is not None:
+        return [int(g) for g in sources]
+    return [int(g) for g in np.asarray(env.simulated_gids(everywhere=True)).ravel()]
+
+
+def source_populations(env, sources: Sequence[int] | None = None) -> list[str | None]:
+    """Population name for each source gid in ``env`` (in ``sources`` order)."""
+    return _source_populations(env, _default_sources(env, sources))
+
+
+def source_expression(
+    env, sources: Sequence[int] | None = None, expression: Mapping | bool = True
+) -> dict:
+    """Ground-truth opsin expression mapping for ``env``'s sources."""
+    return _source_expression(env, _default_sources(env, sources), expression)
+
+
+def connection_table(
+    env, sources: Sequence[int] | None = None, connections: Mapping | bool = True
+) -> dict:
+    """Ground-truth synaptic connection table (``connections.zarr`` layout)."""
+    return _connection_table(env, _default_sources(env, sources), connections)
+
+
+def coupling_table(
+    env, sources: Sequence[int] | None = None, *, given: Mapping | bool = True
+) -> dict:
+    """Ground-truth stimulus coupling table (``stimulus_coupling.zarr`` layout).
+
+    Supports single-kind sessions (scalar ``units`` attribute on ``gain``) as well
+    as mixed optical + electrical sessions (per-row ``units`` string column).
+    """
+    from livn.io import MEA, PatternedLight
+
+    sids = _default_sources(env, sources)
+    source_ids = [str(g) for g in sids]
+    devices = _stimulating_devices(env.io)
+    channel_ids: list[str] = []
+    channel_devices: dict[str, tuple[Any, int, str]] = {}
+    for device in devices:
+        if isinstance(device, PatternedLight):
+            kind = "light"
+        elif isinstance(device, MEA):
+            kind = "electrode"
+        else:
+            continue
+        if isinstance(device, PatternedLight) and device.labels is not None:
+            raw_ids = list(device.labels)
+        else:
+            raw_ids = np.asarray(device.channel_ids).ravel().tolist()
+        for col, cid in enumerate(raw_ids):
+            key = _id_str(cid)
+            if key not in channel_devices:
+                channel_ids.append(key)
+                channel_devices[key] = (device, col, kind)
+
+    if not channel_ids:
+        raise RSFError("coupling_table needs stimulating devices, and env.io has none")
+
+    if given is True:
+        xyz = np.asarray(_source_coordinates(env, sids), dtype=np.float64)
+        rows = np.column_stack([np.asarray(sids, dtype=np.float64), xyz])
+        reached: dict[int, np.ndarray] = {}
+        gain = np.zeros((len(channel_ids), len(sids)), dtype=np.float32)
+        row_units: list[str] = []
+        for i, cid in enumerate(channel_ids):
+            device, col, kind = channel_devices[cid]
+            if id(device) not in reached:
+                reached[id(device)] = np.asarray(device.reach(rows), dtype=np.float64)
+            factor = (
+                1.0 if kind == "light" else _livn_scale(kind, device.max_current_uA)
+            )
+            gain[i] = reached[id(device)][col] * factor
+            row_units.append("mW/mm2" if kind == "light" else "mV")
+
+        unique_units = set(row_units)
+        arrays: dict[str, Any] = {
+            "gain": gain,
+            "channel_ids": channel_ids,
+            "source_ids": source_ids,
+        }
+        array_attributes: dict[str, dict[str, Any]] = {}
+        if len(unique_units) == 1:
+            array_attributes["gain"] = {"units": next(iter(unique_units))}
+        else:
+            arrays["units"] = row_units
+        return {
+            "arrays": arrays,
+            "array_attributes": array_attributes,
+            "attributes": {},
+        }
+
+    stimulation = [{"kind": "custom", "channels": [{"id": c} for c in channel_ids]}]
+    return _coupling_table(env, sids, stimulation, channel_devices, given)
+
+
 def _sampling_frequency(dt: float) -> float:
     fs = 1000.0 / float(dt)
     if abs(fs - round(fs)) < 1e-6:

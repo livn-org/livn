@@ -3451,3 +3451,34 @@ def test_a_detection_can_take_the_sigma_a_live_detector_froze(tmp_path):
     assert attributes["extraction"]["state_from_frame"] == 0
     with pytest.raises(RSFError, match="no sigma"):
         rsf.detect(session, _method(), sigma_uV={"0": 1.0})
+
+
+def test_public_ground_truth_table_builders():
+    from livn.io import ComposedIO, PatternedLight
+
+    env = _Env()
+    env.system.population_ranges = {"EXC": (0, 3)}
+    assert rsf.source_populations(env) == ["EXC", "EXC", "EXC"]
+
+    expr = rsf.source_expression(
+        env, expression={"ChR2H134R": {"units": "nS", "values": [1.0, 2.0, 0.0]}}
+    )
+    assert expr == {"ChR2H134R": {"units": "nS", "values": [1.0, 2.0, 0.0]}}
+
+    # Homogeneous electrical coupling -> scalar units attribute on gain
+    tbl = rsf.coupling_table(env)
+    assert tbl["arrays"]["gain"].shape == (3, 3)
+    assert tbl["array_attributes"]["gain"]["units"] == "mV"
+
+    # Mixed optical + electrical -> per-row units column
+    light = PatternedLight(
+        spots=[[0, 0.0, 0.0, 50.0], [1, 100.0, 0.0, 50.0]],
+        irradiance=10.0,
+        labels=["L0", "L1"],
+    )
+    mea = env.io
+    env.io = ComposedIO(inputs=[light, mea], outputs=mea)
+    mixed = rsf.coupling_table(env)
+    assert mixed["arrays"]["gain"].shape == (5, 3)
+    assert mixed["arrays"]["units"] == ["mW/mm2", "mW/mm2", "mV", "mV", "mV"]
+    assert "gain" not in mixed["array_attributes"]
