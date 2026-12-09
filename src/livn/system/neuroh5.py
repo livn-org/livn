@@ -85,6 +85,71 @@ def _first_soma_point(xs, ys, zs, swc_types):
     return (float(xs[i]), float(ys[i]), float(zs[i]))
 
 
+def _h5_read_tree_soma_coordinates(
+    filepath: str,
+    population: types.PopulationName,
+) -> list[tuple[int, tuple[float, float, float]]]:
+    """Read one soma ``(x, y, z)`` per cell from ``Populations/<pop>/Trees`` without
+    loading full dendritic morphologies into memory."""
+    with _open_for_dataset_reads(filepath) as f:
+        pop_group = f["Populations"][population]
+        if "Trees" not in pop_group:
+            return []
+        trees = pop_group["Trees"]
+        if not all(
+            k in trees for k in ("X Coordinate", "Y Coordinate", "Z Coordinate")
+        ):
+            return []
+        pop_start = _h5_read_population_ranges(f)[population][0]
+        x_grp = trees["X Coordinate"]
+        cell_index = numpy.asarray(x_grp["Cell Index"][:], dtype=numpy.int64)
+        ptr = numpy.asarray(x_grp["Attribute Pointer"][:], dtype=numpy.int64)
+        n_cells = len(cell_index)
+        if n_cells == 0:
+            return []
+
+        x_ds = x_grp["Attribute Value"]
+        y_ds = trees["Y Coordinate"]["Attribute Value"]
+        z_ds = trees["Z Coordinate"]["Attribute Value"]
+
+        nonempty = ptr[1:] > ptr[:-1]
+        if not nonempty.any():
+            return []
+
+        if "SWC Type" in trees:
+            swc_ds = trees["SWC Type"]["Attribute Value"]
+            first_idx = ptr[:-1][nonempty]
+            first_swc = numpy.asarray(swc_ds[first_idx])
+            soma_idx_list: list[int] = []
+            keep_cells: list[int] = []
+            nonempty_cells = numpy.flatnonzero(nonempty)
+            for k, ci in enumerate(nonempty_cells):
+                if int(first_swc[k]) == 1:
+                    soma_idx_list.append(int(first_idx[k]))
+                    keep_cells.append(int(ci))
+                else:
+                    s0, s1 = int(ptr[ci]), int(ptr[ci + 1])
+                    seg = numpy.asarray(swc_ds[s0:s1])
+                    hits = numpy.flatnonzero(seg == 1)
+                    if hits.size > 0:
+                        soma_idx_list.append(s0 + int(hits[0]))
+                        keep_cells.append(int(ci))
+            if not soma_idx_list:
+                return []
+            soma_idx = numpy.asarray(soma_idx_list, dtype=numpy.int64)
+            gids = cell_index[numpy.asarray(keep_cells, dtype=numpy.int64)] + pop_start
+        else:
+            soma_idx = ptr[:-1][nonempty]
+            gids = cell_index[nonempty] + pop_start
+
+        xs = numpy.asarray(x_ds[soma_idx], dtype=numpy.float64)
+        ys = numpy.asarray(y_ds[soma_idx], dtype=numpy.float64)
+        zs = numpy.asarray(z_ds[soma_idx], dtype=numpy.float64)
+
+    order = numpy.argsort(gids)
+    return [(int(gids[i]), (float(xs[i]), float(ys[i]), float(zs[i]))) for i in order]
+
+
 def _h5_read_population_names(f):
     """Read population names from an open H5 file object."""
     return list(f["Populations"].keys())
@@ -454,33 +519,14 @@ if _H5_BACKEND == "neuroh5":
                 )
             return
 
-        tree_attr_dict = scatter_read_cell_attributes(
-            filepath,
-            population,
-            namespaces=["Trees"],
-            mask={"X Coordinate", "Y Coordinate", "Z Coordinate", "SWC Type"},
-            return_type="tuple",
-            comm=comm,
-        )
-        tree_iter, tree_attr_info = tree_attr_dict["Trees"]
-        i_x = tree_attr_info.get("X Coordinate")
-        i_y = tree_attr_info.get("Y Coordinate")
-        i_z = tree_attr_info.get("Z Coordinate")
-        i_swc = tree_attr_info.get("SWC Type")
-        if None in (i_x, i_y, i_z):
-            return
-        for gid, data in tree_iter:
-            if i_swc is not None:
-                xyz = _first_soma_point(data[i_x], data[i_y], data[i_z], data[i_swc])
-            else:
-                xs = data[i_x]
-                xyz = (
-                    (float(xs[0]), float(data[i_y][0]), float(data[i_z][0]))
-                    if len(xs) > 0
-                    else None
-                )
-            if xyz is not None:
-                yield int(gid), xyz
+        # fallback to Trees
+        rank = comm.Get_rank()
+        size = comm.Get_size()
+        for idx, item in enumerate(
+            _h5_read_tree_soma_coordinates(filepath, population)
+        ):
+            if idx % size == rank:
+                yield item
 
     def coordinate_array(
         filepath: str,
@@ -766,39 +812,7 @@ else:  # h5pyd or pyfive using _open_h5 + generic readers
 
         if "Trees" not in pop_group:
             return
-        attrs = _h5_read_cell_attributes(
-            f,
-            pop_start,
-            population,
-            "Trees",
-            mask={"X Coordinate", "Y Coordinate", "Z Coordinate", "SWC Type"},
-        )
-        for gid in sorted(attrs.keys()):
-            data = attrs[gid]
-            if not all(
-                k in data for k in ("X Coordinate", "Y Coordinate", "Z Coordinate")
-            ):
-                continue
-            if "SWC Type" in data:
-                xyz = _first_soma_point(
-                    data["X Coordinate"],
-                    data["Y Coordinate"],
-                    data["Z Coordinate"],
-                    data["SWC Type"],
-                )
-            else:
-                xs = data["X Coordinate"]
-                xyz = (
-                    (
-                        float(xs[0]),
-                        float(data["Y Coordinate"][0]),
-                        float(data["Z Coordinate"][0]),
-                    )
-                    if len(xs) > 0
-                    else None
-                )
-            if xyz is not None:
-                yield int(gid), xyz
+        yield from _h5_read_tree_soma_coordinates(filepath, population)
 
     def coordinate_array(
         filepath: str,
