@@ -185,29 +185,24 @@ class BiphasicPulsePolicy(ElectrodePolicy):
 
     def __call__(self, observation: Any = None) -> Array:
         n_channels, channels = self._resolved()
-        pulse_times = _np.asarray(self.pulse_times, dtype=float)
-        dt = self.dt
-
+        ch_tuple = tuple(int(c) for c in channels)
         single = self.phase_duration + self.interphase_gap + self.phase_duration
-        n_steps = int(_np.ceil((pulse_times[-1] + single) / dt))
-        inputs = _zeros(n_steps, n_channels)
-
-        phase_steps = int(self.phase_duration / dt)
-        gap_steps = int(self.interphase_gap / dt)
-        first = -self.amplitude_uA if self.cathodic_first else self.amplitude_uA
-
-        for onset in pulse_times:
-            start = int(onset / dt)
-            first_end = start + phase_steps
-            inputs = _write(inputs, slice(start, first_end), channels, first)
-            second_start = first_end + gap_steps
-            second_end = second_start + phase_steps
-            if second_end <= n_steps:
-                inputs = _write(
-                    inputs, slice(second_start, second_end), channels, -first
-                )
-
-        return inputs
+        stop = float(self.pulse_times[-1]) + single
+        events = [
+            (float(t), ch_tuple, single, self.amplitude_uA) for t in self.pulse_times
+        ]
+        return _render_events(
+            events,
+            Biphasic(
+                interphase_gap=self.interphase_gap,
+                cathodic_first=self.cathodic_first,
+            ),
+            n_channels=n_channels,
+            start=0.0,
+            stop=stop,
+            dt=self.dt,
+            strict=False,
+        )
 
 
 class MonophasicPulsePolicy(ElectrodePolicy):
@@ -244,27 +239,23 @@ class MonophasicPulsePolicy(ElectrodePolicy):
 
     def __call__(self, observation: Any = None) -> Array:
         n_channels, channels = self._resolved()
-        pulse_times = _np.asarray(self.pulse_times, dtype=float)
-        dt = self.dt
-
-        amplitudes = _np.broadcast_to(
-            _np.asarray(self.amplitude_uA, dtype=_np.float32), channels.shape
+        ch_tuple = tuple(int(c) for c in channels)
+        amp: float | tuple[float, ...] = (
+            tuple(float(a) for a in self.amplitude_uA)
+            if isinstance(self.amplitude_uA, list)
+            else float(self.amplitude_uA)
         )
-
-        n_steps = int(_np.ceil((pulse_times[-1] + self.pulse_width) / dt))
-        inputs = _zeros(n_steps, n_channels)
-
-        pulse_steps = int(self.pulse_width / dt)
-        for onset in pulse_times:
-            start = int(onset / dt)
-            end = min(start + pulse_steps, n_steps)
-            for channel, amplitude in zip(channels, amplitudes, strict=False):
-                if amplitude != 0.0:
-                    inputs = _write(
-                        inputs, slice(start, end), channel, float(amplitude)
-                    )
-
-        return inputs
+        stop = float(self.pulse_times[-1]) + self.pulse_width
+        events = [(float(t), ch_tuple, self.pulse_width, amp) for t in self.pulse_times]
+        return _render_events(
+            events,
+            Monophasic(),
+            n_channels=n_channels,
+            start=0.0,
+            stop=stop,
+            dt=self.dt,
+            strict=False,
+        )
 
 
 class PulseSweepPolicy(ElectrodePolicy):
@@ -385,40 +376,257 @@ class PulseSweepPolicy(ElectrodePolicy):
 
     def _render(self, start: float, stop: float, dt: float, strict: bool) -> Array:
         n_channels, channels = self._resolved()
+        ch_tuple = tuple(int(c) for c in channels)
+        events = [(at, ch_tuple, self.pulse, amp) for at, amp in self.schedule()]
+        return _render_events(
+            events,
+            Biphasic(),
+            n_channels=n_channels,
+            start=start,
+            stop=stop,
+            dt=dt,
+            strict=strict,
+        )
 
-        n_steps = max(0, round((stop - start) / dt))
-        inputs = _zeros(n_steps, n_channels)
 
-        width = max(1, round(self.pulse / dt))
-        for at, amplitude in self.schedule():
-            at = at - start
-            if at + self.pulse <= 0 or at >= stop - start:
-                if strict:
-                    raise ValueError(
-                        f"a pulse at {at + start:g} ms does not fit in a "
-                        f"{stop - start:g} ms run"
-                    )
-                continue
-            first = round(at / dt)
-            last = first + width
-            if last > n_steps:
-                if not strict:
-                    last = n_steps
-                    if first >= last:
-                        continue
-                else:
-                    raise ValueError(
-                        f"a pulse at {at + start:g} ms does not fit in a "
-                        f"{stop - start:g} ms run"
-                    )
-            half = first + max(1, width // 2)
-            values = _np.broadcast_to(
-                _np.asarray(amplitude, dtype=_np.float64), channels.shape
+class Waveform(BaseModel, Jsonable):
+    """Serializable pulse shape rendered over a discrete number of samples."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    def render(self, n_steps: int, amplitude: float, *, dt: float = 1.0) -> _np.ndarray:
+        raise NotImplementedError
+
+
+class Monophasic(Waveform):
+    """Constant rectangular pulse of height ``amplitude``."""
+
+    def render(self, n_steps: int, amplitude: float, *, dt: float = 1.0) -> _np.ndarray:
+        del dt
+        return _np.full(n_steps, float(amplitude), dtype=_np.float32)
+
+
+class Biphasic(Waveform):
+    """Charge-balanced rectangular pulse with optional interphase gap."""
+
+    interphase_gap: float = Field(default=0.0, ge=0)
+    cathodic_first: bool = True
+
+    def render(self, n_steps: int, amplitude: float, *, dt: float = 1.0) -> _np.ndarray:
+        out = _np.zeros(n_steps, dtype=_np.float32)
+        first = -float(amplitude) if self.cathodic_first else float(amplitude)
+        gap_steps = int(self.interphase_gap / dt) if self.interphase_gap > 0.0 else 0
+        phase = max(1, (n_steps - gap_steps) // 2)
+        out[: min(n_steps, phase)] = first
+        second_start = phase + gap_steps
+        if second_start < n_steps:
+            out[second_start : min(n_steps, second_start + phase)] = -first
+        return out
+
+
+class Schedule(BaseModel, Jsonable):
+    """Serializable generator of event onset times."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    def times(self) -> list[float]:
+        raise NotImplementedError
+
+
+class ExplicitTimes(Schedule):
+    """Explicit list of pulse onset times."""
+
+    onsets: tuple[float, ...] = (0.0,)
+
+    def times(self) -> list[float]:
+        return [float(t) for t in self.onsets]
+
+
+class Periodic(Schedule):
+    """Regularly spaced onset times starting at ``start`` every ``period``."""
+
+    start: float = 0.0
+    period: float = Field(default=500.0, gt=0)
+    count: int | None = Field(default=None, ge=0)
+    stop: float | None = None
+
+    def times(self) -> list[float]:
+        if self.count is not None:
+            return [self.start + i * self.period for i in range(self.count)]
+        if self.stop is not None:
+            out: list[float] = []
+            t = self.start
+            while t < self.stop:
+                out.append(t)
+                t += self.period
+            return out
+        raise ValueError("Periodic schedule requires either `count` or `stop`")
+
+
+class Selector(BaseModel, Jsonable):
+    """Serializable rule assigning ``(channels, width, amplitude)`` to each event."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    def select(
+        self, n_events: int
+    ) -> list[tuple[tuple[int, ...], float, float | tuple[float, ...]]]:
+        raise NotImplementedError
+
+
+class Fixed(Selector):
+    """Apply the same channels, width, and amplitude to every event."""
+
+    channels: tuple[int, ...] = (0,)
+    width: float = Field(default=1.0, gt=0)
+    amplitude: float | tuple[float, ...] = 1.0
+
+    def select(
+        self, n_events: int
+    ) -> list[tuple[tuple[int, ...], float, float | tuple[float, ...]]]:
+        return [(self.channels, self.width, self.amplitude) for _ in range(n_events)]
+
+
+class Sweep(Selector):
+    """Cycle through a fixed tuple of amplitudes (optionally permuted by ``order``)."""
+
+    channels: tuple[int, ...] = (0,)
+    amplitudes: tuple[float | tuple[float, ...], ...] = (1.0,)
+    width: float = Field(default=0.2, gt=0)
+    order: tuple[int, ...] = ()
+
+    def select(
+        self, n_events: int
+    ) -> list[tuple[tuple[int, ...], float, float | tuple[float, ...]]]:
+        order = self.order or tuple(i % len(self.amplitudes) for i in range(n_events))
+        return [
+            (self.channels, self.width, self.amplitudes[idx])
+            for idx in order[:n_events]
+        ]
+
+
+class RandomPick(Selector):
+    """Deterministically sample one channel, width, and amplitude per event."""
+
+    channels: tuple[int, ...] = (0, 1, 2)
+    widths: tuple[float, ...] = (10.0, 25.0)
+    amplitudes: tuple[float, ...] = (1.0,)
+    seed: int = 42
+
+    def select(
+        self, n_events: int
+    ) -> list[tuple[tuple[int, ...], float, float | tuple[float, ...]]]:
+        rng = _np.random.default_rng(self.seed)
+        out: list[tuple[tuple[int, ...], float, float | tuple[float, ...]]] = []
+        for _ in range(n_events):
+            ch = int(rng.choice(self.channels))
+            w = (
+                float(self.widths[0])
+                if len(self.widths) == 1
+                else float(rng.choice(self.widths))
             )
-            for channel, value in zip(channels, values, strict=False):
-                if value == 0.0:
-                    continue
-                inputs = _write(inputs, slice(first, half), channel, -float(value))
-                inputs = _write(inputs, slice(half, last), channel, float(value))
+            amp = (
+                float(self.amplitudes[0])
+                if len(self.amplitudes) == 1
+                else float(rng.choice(self.amplitudes))
+            )
+            out.append(((ch,), w, amp))
+        return out
 
-        return inputs
+
+def _render_events(
+    events: list[tuple[float, tuple[int, ...], float, float | tuple[float, ...]]],
+    waveform: Waveform,
+    *,
+    n_channels: int,
+    start: float,
+    stop: float,
+    dt: float,
+    strict: bool = False,
+) -> Array:
+    """Stamp ``(onset, channels, width, amplitude)`` events onto ``(n_steps, n_channels)``."""
+    n_steps = max(0, round((stop - start) / dt))
+    inputs = _zeros(n_steps, n_channels)
+
+    for onset, channels, width, amplitude in events:
+        rel = onset - start
+        if rel + width <= 0 or rel >= stop - start:
+            if strict:
+                raise ValueError(
+                    f"a pulse at {onset:g} ms does not fit in a {stop - start:g} ms run"
+                )
+            continue
+        first = round(rel / dt)
+        pulse_steps = max(1, round(width / dt))
+        last = first + pulse_steps
+        if last > n_steps:
+            if strict:
+                raise ValueError(
+                    f"a pulse at {onset:g} ms does not fit in a {stop - start:g} ms run"
+                )
+            last = n_steps
+            if first >= last:
+                continue
+        ch_arr = _np.asarray(channels, dtype=_np.int64)
+        amps = _np.broadcast_to(_np.asarray(amplitude, dtype=_np.float64), ch_arr.shape)
+        for ch, amp in zip(ch_arr, amps, strict=False):
+            if amp == 0.0:
+                continue
+            wave = waveform.render(pulse_steps, float(amp), dt=dt)[: last - first]
+            if _USES_JAX:
+                inputs = inputs.at[slice(first, last), int(ch)].set(wave)
+            else:
+                inputs[first:last, int(ch)] = wave
+
+    return inputs
+
+
+class ScheduledPolicy(Policy):
+    """Composable policy factored into ``Schedule x Selector x Waveform``."""
+
+    n_channels: int = Field(gt=0)
+    dt: float = Field(default=1.0, gt=0)
+    duration: float | None = Field(default=None, gt=0)
+    schedule: Schedule
+    selector: Selector
+    waveform: Waveform = Field(default_factory=Monophasic)
+
+    def events(
+        self,
+    ) -> list[tuple[float, tuple[int, ...], float, float | tuple[float, ...]]]:
+        onsets = self.schedule.times()
+        chosen = self.selector.select(len(onsets))
+        return [(t, ch, w, amp) for t, (ch, w, amp) in zip(onsets, chosen, strict=True)]
+
+    @property
+    def extent(self) -> float | None:
+        if self.duration is not None:
+            return self.duration
+        evs = self.events()
+        if not evs:
+            return 0.0
+        return max(t + w for t, _, w, _ in evs)
+
+    def window(self, start: float, stop: float, dt: float) -> Array:
+        return _render_events(
+            self.events(),
+            self.waveform,
+            n_channels=self.n_channels,
+            start=start,
+            stop=stop,
+            dt=dt,
+            strict=False,
+        )
+
+    def __call__(self, observation: Any = None) -> Array:
+        del observation
+        stop = self.extent or 0.0
+        return _render_events(
+            self.events(),
+            self.waveform,
+            n_channels=self.n_channels,
+            start=0.0,
+            stop=stop,
+            dt=self.dt,
+            strict=False,
+        )
