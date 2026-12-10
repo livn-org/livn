@@ -258,3 +258,27 @@ class ProbabilisticEnsemble(eqx.Module):
         )
         fitted = eqx.tree_at(lambda model: model.members, self, stacked)
         return replace(result, model=fitted)
+
+    @classmethod
+    def make(
+        cls,
+        n_channels: int,
+        n_actions: int,
+        *,
+        context: int = 10,
+        train_obs=None,
+        observation_kind: str = "count",
+        key=None,
+        **kwargs,
+    ):
+        del train_obs
+        kwargs.setdefault("n_members", 5)
+        kwargs.setdefault("history_length", min(context, 8))
+        kwargs.setdefault("hidden_size", 32)
+        return cls(
+            n_channels,
+            n_actions,
+            observation_kind=observation_kind,
+            key=key,
+            **kwargs,
+        )

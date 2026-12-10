@@ -1667,6 +1667,31 @@ class CausalSTNDT(eqx.Module):
             "observation_kind": self.observation_kind,
         }
 
+    @classmethod
+    def make(
+        cls,
+        n_channels: int,
+        n_actions: int,
+        *,
+        context: int = 10,
+        train_obs=None,
+        observation_kind: str = "count",
+        key=None,
+        **kwargs,
+    ):
+        del train_obs
+        ctx = min(context, 7)
+        kwargs.setdefault("num_layers", 1)
+        kwargs.setdefault("num_heads", 2 if (ctx + 1) % 2 == 0 else 1)
+        return cls(
+            n_channels,
+            n_actions,
+            context=ctx,
+            observation_kind=observation_kind,
+            key=key,
+            **kwargs,
+        )
+
     def fit_spec(self):
         from livn.optimization.fit import select
 

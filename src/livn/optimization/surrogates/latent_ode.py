@@ -147,3 +147,27 @@ class ControlledLatentODE(eqx.Module):
             "solver_steps": self.solver_steps,
             "observation_kind": self.observation_kind,
         }
+
+    @classmethod
+    def make(
+        cls,
+        n_channels: int,
+        n_actions: int,
+        *,
+        context: int = 10,
+        train_obs=None,
+        observation_kind: str = "count",
+        key=None,
+        **kwargs,
+    ):
+        del context, train_obs
+        kwargs.setdefault("latent_size", 16)
+        kwargs.setdefault("duration", 1.0)
+        kwargs.setdefault("solver_steps", 4)
+        return cls(
+            n_channels,
+            n_actions,
+            observation_kind=observation_kind,
+            key=key,
+            **kwargs,
+        )

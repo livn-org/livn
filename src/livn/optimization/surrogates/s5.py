@@ -230,6 +230,29 @@ class S5(eqx.Module):
         _, values = jax.lax.scan(advance, self.encode(history), (actions, observations))
         return jnp.sum(values)
 
+    @classmethod
+    def make(
+        cls,
+        n_channels: int,
+        n_actions: int,
+        *,
+        context: int = 10,
+        train_obs=None,
+        observation_kind: str = "count",
+        key=None,
+        **kwargs,
+    ):
+        del context, train_obs
+        kwargs.setdefault("state_size", 16)
+        kwargs.setdefault("width", 16)
+        return cls(
+            n_channels,
+            n_actions,
+            observation_kind=observation_kind,
+            key=key,
+            **kwargs,
+        )
+
 
 class ConditionedS5(eqx.Module):
     model: S5

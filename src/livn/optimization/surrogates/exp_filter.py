@@ -46,3 +46,18 @@ class ExpFilterBank(eqx.Module):
         observations = getattr(history, "observations", history)
         state, _ = self.encode(observations)
         return state.reshape(-1)
+
+    @classmethod
+    def make(
+        cls,
+        n_channels: int,
+        n_actions: int = 0,
+        *,
+        context: int = 10,
+        train_obs=None,
+        observation_kind: str = "count",
+        key=None,
+        **kwargs,
+    ):
+        del n_actions, context, train_obs, observation_kind, key
+        return cls(n_channels, **kwargs)

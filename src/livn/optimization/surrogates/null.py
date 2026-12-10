@@ -69,3 +69,20 @@ class EmpiricalNull(eqx.Module):
             if self.observation_kind == "count"
             else normal_log_prob(prediction.mean, prediction.variance, observations)
         )
+
+    @classmethod
+    def make(
+        cls,
+        n_channels: int,
+        n_actions: int = 0,
+        *,
+        train_obs=None,
+        observation_kind: str = "count",
+        context: int = 10,
+        key=None,
+        **kwargs,
+    ):
+        del n_actions, context, key, kwargs
+        if train_obs is not None:
+            return cls.from_observations(train_obs, observation_kind=observation_kind)
+        return cls(jnp.zeros(n_channels), observation_kind=observation_kind)

@@ -71,3 +71,19 @@ class LinUCB:
         self.matrices[index] += np.outer(features, features)
         self.vectors[index] += float(reward) * features
         self.updates += 1
+
+    @classmethod
+    def make(
+        cls,
+        n_channels: int,
+        n_actions: int = 1,
+        *,
+        context: int = 10,
+        train_obs=None,
+        observation_kind: str = "count",
+        key=None,
+        **kwargs,
+    ):
+        del context, train_obs, observation_kind, key
+        n_features = int(kwargs.pop("n_features", n_channels))
+        return cls(n_actions=int(n_actions), n_features=n_features, **kwargs)

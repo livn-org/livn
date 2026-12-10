@@ -144,6 +144,42 @@ class CoupledGLM(eqx.Module):
         scores = jax.vmap(self.score)(batch.history, batch.actions, batch.observations)
         return -jnp.mean(scores) / (batch.actions.shape[1] * self.n_channels)
 
+    @classmethod
+    def make(
+        cls,
+        n_channels: int,
+        n_actions: int,
+        *,
+        context: int = 10,
+        train_obs=None,
+        observation_kind: str = "count",
+        key=None,
+        **kwargs,
+    ):
+        del observation_kind, key
+        kwargs.setdefault("history_length", min(context, 8))
+        kwargs.setdefault("n_basis", 4)
+        model = cls(n_channels, n_actions, **kwargs)
+        if train_obs is not None:
+            emp_bias = jnp.log(jnp.maximum(jnp.asarray(train_obs.mean(axis=0)), 1e-3))
+            model = eqx.tree_at(lambda m: m.bias, model, emp_bias)
+        return model
+
+    @staticmethod
+    def default_prior(theta):
+        """Structured L2 penalty on autoregressive & input weights (leaves bias free)."""
+        hw = getattr(theta, "history_weights", None)
+        aw = getattr(theta, "action_weights", None)
+        sw = getattr(theta, "stimulus_weights", None)
+        pen = jnp.asarray(0.0, dtype=jnp.float32)
+        if hw is not None:
+            pen = pen + 1.0 * jnp.sum(hw**2)
+        if aw is not None:
+            pen = pen + 1e-2 * jnp.sum(aw**2)
+        if sw is not None:
+            pen = pen + 1e-2 * jnp.sum(sw**2)
+        return pen
+
     def fit_spec(self):
         return {
             "params": lambda model: (
@@ -151,5 +187,7 @@ class CoupledGLM(eqx.Module):
                 model.action_weights,
                 model.stimulus_weights,
                 model.bias,
-            )
+            ),
+            "prior": self.default_prior,
+            "max_learning_rate": 3e-3,
         }
