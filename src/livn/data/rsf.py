@@ -2937,7 +2937,7 @@ def _spike_frames(
     frames = np.floor(times / dt + 1e-9).astype(np.int64) + offset
 
     end = (n_frames - offset) * dt
-    frames[(frames == n_frames) & (np.abs(times - end) < 1e-6)] = n_frames - 1
+    frames[(frames == n_frames) & (np.abs(times - end) < 1e-4)] = n_frames - 1
     outside = (frames < 0) | (frames >= n_frames)
     if outside.any():
         i = int(np.flatnonzero(outside)[0])

@@ -3482,3 +3482,19 @@ def test_public_ground_truth_table_builders():
     assert mixed["arrays"]["gain"].shape == (5, 3)
     assert mixed["arrays"]["units"] == ["mW/mm2", "mW/mm2", "mV", "mV", "mV"]
     assert "gain" not in mixed["array_attributes"]
+
+
+def test_spike_frames_snaps_float64_boundary_drift():
+    from livn.run import Events
+
+    # Long-run float64 accumulation can place a terminal spike ~1e-6..1e-5 ms past end.
+    ev = Events(
+        ids=np.array([0, 1], dtype=np.int64),
+        times=np.array([10.0, 250.0000012581], dtype=np.float64),
+        t0=31000.0,
+    )
+    frames, units = rsf._spike_frames(
+        ev, t0=31000.0, dt=1.0, n_frames=250, sources=[0, 1]
+    )
+    np.testing.assert_array_equal(frames, [10, 249])
+    np.testing.assert_array_equal(units, [0, 1])
