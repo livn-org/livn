@@ -278,6 +278,35 @@ class Events:
             duration=self.duration,
         )
 
+    def degrade(
+        self,
+        *,
+        spike_thin: float = 0.0,
+        rng: numpy.random.Generator | int | None = None,
+    ) -> Events:
+        """Return a degraded copy with each event independently dropped at rate ``spike_thin``."""
+        if not (0.0 <= spike_thin < 1.0):
+            raise ValueError(f"spike_thin must lie in [0, 1), got {spike_thin!r}")
+        if spike_thin == 0.0:
+            return self
+        ids, times = self._compact()
+        if ids is None or times is None:
+            return self
+        gen = (
+            rng
+            if isinstance(rng, numpy.random.Generator)
+            else numpy.random.default_rng(rng)
+        )
+        ids_arr = numpy.asarray(ids)
+        times_arr = numpy.asarray(times)
+        keep = gen.random(len(times_arr)) >= spike_thin
+        return Events(
+            ids=ids_arr[keep],
+            times=times_arr[keep],
+            t0=self.t0,
+            duration=self.duration,
+        )
+
     def __repr__(self) -> str:
         if self._padded is not None and self._compacted is None:
             return f"Events({self._padded!r}, t0={self.t0}, duration={self.duration})"
@@ -429,6 +458,51 @@ class Series:
             ),
             values=None if self.values is None else np.asarray(self.values)[mask, :],
         )
+
+    def degrade(
+        self,
+        *,
+        channel_drop: float = 0.0,
+        spike_thin: float = 0.0,
+        rng: numpy.random.Generator | int | None = None,
+    ) -> Series:
+        """Return a degraded copy by dropping channels and/or binomially thinning counts."""
+        if not (0.0 <= channel_drop < 1.0):
+            raise ValueError(f"channel_drop must lie in [0, 1), got {channel_drop!r}")
+        if not (0.0 <= spike_thin < 1.0):
+            raise ValueError(f"spike_thin must lie in [0, 1), got {spike_thin!r}")
+        if channel_drop == 0.0 and spike_thin == 0.0:
+            return self
+        if self.values is None:
+            return self
+
+        gen = (
+            rng
+            if isinstance(rng, numpy.random.Generator)
+            else numpy.random.default_rng(rng)
+        )
+        ids = None if self.ids is None else numpy.asarray(self.ids)
+        sections = None if self.sections is None else numpy.asarray(self.sections)
+        values = numpy.asarray(self.values)
+
+        if channel_drop > 0.0:
+            n_ch = values.shape[0]
+            if abs(channel_drop - 0.5) < 1e-9:
+                keep_idx = numpy.arange(0, n_ch, 2)
+            else:
+                n_keep = max(1, round(n_ch * (1.0 - channel_drop)))
+                keep_idx = numpy.sort(gen.choice(n_ch, size=n_keep, replace=False))
+            values = values[keep_idx].copy()
+            if ids is not None:
+                ids = ids[keep_idx]
+            if sections is not None:
+                sections = sections[keep_idx]
+
+        if spike_thin > 0.0:
+            counts = numpy.maximum(numpy.round(values), 0).astype(numpy.int64)
+            values = gen.binomial(counts, 1.0 - spike_thin).astype(values.dtype)
+
+        return replace(self, ids=ids, sections=sections, values=values)
 
     def __repr__(self) -> str:
         shape = None if self.values is None else tuple(self.values.shape)

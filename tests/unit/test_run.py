@@ -570,3 +570,21 @@ def test_state_preserved_by_concat_and_dropped_by_slice_and_merge():
     assert a.concat(b).state is s2
     assert a.slice(0.0, 5.0).state is None
     assert a.merge(Run(duration=10.0, state=s2)).state is None
+
+
+def test_events_and_series_degrade():
+    ev = Events(ids=np.arange(100), times=np.linspace(0.0, 100.0, 100))
+    thinned = ev.degrade(spike_thin=0.5, rng=0)
+    assert 20 < len(thinned.times) < 80
+    assert ev.degrade(spike_thin=0.0) is ev
+
+    series = Series(
+        ids=np.arange(8), values=np.full((8, 20), 10.0, dtype=np.float32), dt=1.0
+    )
+    dropped = series.degrade(channel_drop=0.5, rng=0)
+    assert dropped.values.shape == (4, 20)
+    np.testing.assert_array_equal(dropped.ids, [0, 2, 4, 6])
+
+    both = series.degrade(channel_drop=0.5, spike_thin=0.5, rng=0)
+    assert both.values.shape == (4, 20)
+    assert 3.0 < float(both.values.mean()) < 7.0
