@@ -837,6 +837,7 @@ def windows(
     sorting: str | Mapping | Sequence | Callable | None = None,
     max_spikes: int = 64,
     mask_bad_channels: bool = True,
+    reject_bad_channels: bool = False,
     batch_size: int,
     seed: int = 0,
     threads: int = 8,
@@ -947,6 +948,16 @@ def windows(
     recordings = [recording] if isinstance(recording, Recording) else list(recording)
     if not recordings:
         raise ValueError("no recordings")
+    if reject_bad_channels:
+        for rec in recordings:
+            if getattr(rec, "fill_missing", False):
+                raise ValueError(
+                    "reject_bad_channels refuses fill_missing=True imputation"
+                )
+            if len(getattr(rec, "bad_channels", ())):
+                raise ValueError(
+                    "missing/bad channels require an explicit masked-model adapter"
+                )
     if starts not in ("random", "grid", "head", "tail"):
         raise ValueError(f"unknown starts {starts!r}")
     if preprocess_at not in ("native", "target"):
