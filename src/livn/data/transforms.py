@@ -248,6 +248,33 @@ def _stimulus_site_xy(recording) -> tuple[np.ndarray | None, bool]:
     return None, False
 
 
+def spatial_project(
+    binned: np.ndarray,
+    site_xy: np.ndarray,
+    *,
+    bounds: tuple[float, float, float, float] | None = None,
+    scale: float = 1.0,
+) -> np.ndarray:
+    """Project ``(n_bins, n_sites)`` activity onto ``(n_bins, 3)`` ``(x_norm, y_norm, amp_norm)``."""
+    arr = np.asarray(binned, dtype=np.float64)
+    xy_sites = np.asarray(site_xy, dtype=np.float64)[:, :2]
+    if bounds is None:
+        x_lo, x_hi = float(xy_sites[:, 0].min()), float(xy_sites[:, 0].max())
+        y_lo, y_hi = float(xy_sites[:, 1].min()), float(xy_sites[:, 1].max())
+    else:
+        x_lo, x_hi, y_lo, y_hi = bounds
+    out = np.zeros((len(arr), 3), dtype=np.float32)
+    total_amp = arr.sum(axis=1)
+    active = total_amp > 1e-6
+    if active.any():
+        w = arr[active] / total_amp[active, None]
+        xy = w @ xy_sites
+        out[active, 0] = (xy[:, 0] - x_lo) / max(x_hi - x_lo, 1e-6) * 2.0 - 1.0
+        out[active, 1] = (xy[:, 1] - y_lo) / max(y_hi - y_lo, 1e-6) * 2.0 - 1.0
+        out[active, 2] = total_amp[active] / max(scale, 1e-6)
+    return out
+
+
 def bin_inputs(
     recording,
     bin_size: float,
@@ -266,7 +293,7 @@ def bin_inputs(
     When ``spatial=False`` (default), returns ``(n_bins, n_channels)`` in
     physical units (mean per bin for optical, peak ``|I|`` for charge-balanced
     electrical pulses). When ``spatial=True``, projects active channels onto
-    normalized spatial coordinates ``(n_bins, 3)`` ``(x_norm, y_norm, amp_norm)``.
+    normalised spatial coordinates ``(n_bins, 3)`` ``(x_norm, y_norm, amp_norm)``.
     """
     fs = float(recording.fs)
     n_samples = int(recording.num_samples(segment))
@@ -288,7 +315,6 @@ def bin_inputs(
     if spatial:
         if bounds is None:
             bounds = group_sources(recording, (1, 1), segment=segment).bounds
-        x_lo, x_hi, y_lo, y_hi = bounds
         scale = current_scale_uA if is_elec else irradiance_scale
 
     frames_per_bin = max(1, round(bin_size * fs / 1000.0))
@@ -311,17 +337,7 @@ def bin_inputs(
             binned = raw.reshape(n_b, frames_per_bin, -1).mean(axis=1)
         if not spatial:
             return binned.astype(np.float32, copy=False)
-
-        out = np.zeros((n_b, 3), dtype=np.float32)
-        total_amp = binned.sum(axis=1)
-        active = total_amp > 1e-6
-        if active.any():
-            w = binned[active] / total_amp[active, None]
-            xy = w @ spot_xy
-            out[active, 0] = (xy[:, 0] - x_lo) / max(x_hi - x_lo, 1e-6) * 2.0 - 1.0
-            out[active, 1] = (xy[:, 1] - y_lo) / max(y_hi - y_lo, 1e-6) * 2.0 - 1.0
-            out[active, 2] = total_amp[active] / max(scale, 1e-6)
-        return out
+        return spatial_project(binned, spot_xy, bounds=bounds, scale=scale)
 
     chunks = map_blocks(
         recording,
@@ -344,4 +360,5 @@ __all__ = [
     "bin_spikes",
     "group_sources",
     "map_blocks",
+    "spatial_project",
 ]

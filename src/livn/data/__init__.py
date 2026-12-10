@@ -17,6 +17,7 @@ __all__ = [
     "group_sources",
     "map_blocks",
     "open",
+    "spatial_project",
     "store",
 ]
 
@@ -205,4 +206,5 @@ from livn.data.transforms import (  # noqa: E402
     bin_spikes,
     group_sources,
     map_blocks,
+    spatial_project,
 )
