@@ -230,8 +230,6 @@ def test_hub_uris_download_only_their_config(release, monkeypatch):
 
     with pytest.raises(arrow.ArrowError, match="hf://<owner>/<repo>"):
         arrow.snapshot("hf://onlyowner")
-    with pytest.raises(ValueError, match="hub dataset"):
-        open_recording("hf://a/b/c", backend="rsf")
 
 
 def test_a_run_in_memory_is_a_recording(run_recording):

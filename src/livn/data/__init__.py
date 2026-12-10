@@ -63,6 +63,62 @@ class Recording(Protocol):
         ...
 
 
+_RSF_COMPONENT_PATTERNS: dict[str, tuple[str, ...]] = {
+    "spikes": (
+        "world_manifest.json",
+        "**/rsf/**",
+        "**/ground_truth/spikes.zarr/**",
+        "**/ground_truth/connections.zarr/**",
+        "**/ground_truth/stimulus_coupling.zarr/**",
+    ),
+    "traces": (
+        "world_manifest.json",
+        "**/rsf/**",
+        "**/ground_truth/spikes.zarr/**",
+        "**/ground_truth/connections.zarr/**",
+        "**/ground_truth/stimulus_coupling.zarr/**",
+        "**/traces.zarr/**",
+    ),
+    "all": ("**",),
+}
+
+
+def _hf_rsf_snapshot(
+    uri: str,
+    *,
+    components: str = "all",
+    revision: str | None = None,
+    cache_dir: str | os.PathLike | None = None,
+    token: str | bool | None = None,
+) -> str:
+    """Download an ``hf://<owner>/<repo>/<subpath>`` RSF session selectively."""
+    if components not in _RSF_COMPONENT_PATTERNS:
+        raise ValueError(
+            f"unknown components {components!r}; choose one of "
+            f"{sorted(_RSF_COMPONENT_PATTERNS)}"
+        )
+    body = uri[len("hf://") :].strip("/")
+    parts = body.split("/", 2)
+    if len(parts) < 2:
+        raise ValueError(f"expected hf://<owner>/<repo>[/<subpath>], got {uri!r}")
+    repo_id = f"{parts[0]}/{parts[1]}"
+    subpath = parts[2].strip("/") if len(parts) == 3 else ""
+    patterns = [
+        f"{subpath}/{p}" if subpath else p for p in _RSF_COMPONENT_PATTERNS[components]
+    ]
+    from huggingface_hub import snapshot_download
+
+    root = snapshot_download(
+        repo_id=repo_id,
+        repo_type="dataset",
+        revision=revision,
+        cache_dir=None if cache_dir is None else os.fspath(cache_dir),
+        token=token,
+        allow_patterns=patterns,
+    )
+    return os.path.join(root, subpath) if subpath else root
+
+
 def open(
     path_or_uri: str | os.PathLike, *, backend: str | None = None, **kw
 ) -> Recording:
@@ -70,18 +126,30 @@ def open(
 
     ``backend`` is ``"rsf"`` or ``"arrow"``; by default it is read off the location where an
     ``hf://<owner>/<repo>/<config>`` uri is downloaded (only that config's files) and opened
-    as Arrow, a directory with ``traces.zarr`` (or any location given with ``storage=``) is
-    an rsf session, and a saved ``datasets`` directory is Arrow. Keyword arguments go to the
-    backend (``split=`` for Arrow; ``revision=``, ``cache_dir=``, ``token=`` for a hub uri).
+    as Arrow (or as RSF when ``backend="rsf"`` or the URI ends with ``.rsf``, supporting
+    ``components="spikes"|"traces"|"all"``), a directory with ``traces.zarr`` (or any
+    location given with ``storage=``) is an rsf session, and a saved ``datasets`` directory
+    is Arrow. Keyword arguments go to the backend (``split=`` for Arrow; ``revision=``,
+    ``cache_dir=``, ``token=`` for a hub uri).
     """
     location = os.fspath(path_or_uri)
 
     if location.startswith("hf://"):
+        hub = {k: kw.pop(k) for k in ("revision", "cache_dir", "token") if k in kw}
+        if backend == "rsf" or (
+            backend is None and location.rstrip("/").endswith(".rsf")
+        ):
+            from livn.data import rsf
+
+            components = kw.pop("components", "all")
+            local = _hf_rsf_snapshot(location, components=components, **hub)
+            return rsf.RsfRecording(local, **kw)
         if backend not in (None, "arrow"):
-            raise ValueError(f"{location} is a hub dataset, which opens as 'arrow'")
+            raise ValueError(
+                f"{location} is a hub dataset; choose backend='arrow' or 'rsf'"
+            )
         from livn.data import arrow
 
-        hub = {k: kw.pop(k) for k in ("revision", "cache_dir", "token") if k in kw}
         return arrow.ArrowRecording(arrow.snapshot(location, **hub), **kw)
 
     if backend is None:

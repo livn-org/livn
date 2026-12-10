@@ -248,6 +248,35 @@ class Stimulus:
         return self.width
 
     @classmethod
+    def from_recording(
+        cls,
+        recording,
+        env,
+        duration: float | None = None,
+        *,
+        segment: int = 0,
+        start: int = 0,
+    ) -> Stimulus | None:
+        from livn.data import Missing
+
+        sample_dt = 1000.0 / float(recording.fs)
+        available = int(recording.num_samples(segment)) - int(start)
+        n_samples = (
+            available
+            if duration is None
+            else min(available, max(1, round(float(duration) / sample_dt)))
+        )
+        if n_samples <= 0:
+            raise ValueError(
+                f"recording segment {segment} has no samples from start={start}"
+            )
+        try:
+            inputs = recording.inputs(segment, int(start), n_samples)
+        except Missing:
+            return None
+        return env.cell_stimulus(inputs, dt=sample_dt)
+
+    @classmethod
     def from_arg(cls, stimulus, env=None, duration=None) -> Stimulus | None:
         if stimulus is None:
             return None
@@ -279,6 +308,17 @@ class Stimulus:
                     "length, or shorten the policy"
                 )
             return cls.from_policy(stimulus, env, duration)
+
+        from livn.data import Recording
+
+        if isinstance(stimulus, Recording):
+            if env is None:
+                raise ValueError(
+                    "a Recording holds channel-space inputs; pass it to "
+                    "`env.run(duration, stimulus=recording)` or call "
+                    "`Stimulus.from_recording(recording, env, duration)`"
+                )
+            return cls.from_recording(stimulus, env, duration)
 
         if hasattr(stimulus, "shape"):
             return cls(stimulus)

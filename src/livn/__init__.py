@@ -64,6 +64,13 @@ def make(source="EI", *, cls=None, **kwargs):
 
             return {"system": _describe(source)}
 
+        # duck-typed Recording carrying simulation/regenerate document
+        sim = getattr(source, "simulation", None)
+        if isinstance(sim, Mapping):
+            regen = sim.get("regenerate")
+            if isinstance(regen, Mapping) and "system" in regen:
+                return dict(regen)
+
         return {"system": source}
 
     return (cls or Env).from_json(as_document(source), **kwargs)
