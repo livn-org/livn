@@ -9,7 +9,16 @@ if TYPE_CHECKING:
     from livn.io import IO
     from livn.run import Events, Run
 
-__all__ = ["Missing", "Recording", "open", "store"]
+__all__ = [
+    "Missing",
+    "Recording",
+    "bin_inputs",
+    "bin_spikes",
+    "group_sources",
+    "map_blocks",
+    "open",
+    "store",
+]
 
 
 class Missing(LookupError):
@@ -189,3 +198,11 @@ def store(run: Run | None, path: str | os.PathLike, *, backend: str = "rsf", **k
 
         return arrow.store(run, path, **kw)
     raise ValueError(f"unknown backend {backend!r}; choose 'rsf' or 'arrow'")
+
+
+from livn.data.transforms import (  # noqa: E402
+    bin_inputs,
+    bin_spikes,
+    group_sources,
+    map_blocks,
+)

@@ -344,7 +344,7 @@ def test_patterned_light_gaussian_profile_and_per_spot_irradiance():
 
 
 def test_spatial_grid_io_constructors():
-    from livn.io import MEA, PatternedLight, grid_positions
+    from livn.io import MEA, Partition, PatternedLight, SpatialPartition, grid_positions
 
     pts = grid_positions((0.0, 100.0, 0.0, 200.0), shape=(2, 2), margin=0.3, z=5.0)
     assert pts.shape == (4, 4)
@@ -361,3 +361,20 @@ def test_spatial_grid_io_constructors():
     mea = MEA.grid((0.0, 1200.0, 0.0, 1200.0), shape=(4, 4), margin=0.0, z=0.0)
     assert mea.electrode_coordinates.shape == (16, 4)
     np.testing.assert_allclose(mea.electrode_coordinates[-1, 1:3], [1200.0, 1200.0])
+
+    # Partition.from_labels & SpatialPartition.from_grid / from_sites
+    gids = np.arange(4)
+    coords = np.array([[10.0, 20.0], [90.0, 20.0], [10.0, 180.0], [90.0, 180.0]])
+    p_cat = Partition.from_labels(gids, ["EXC", "EXC", "INH", "INH"])
+    assert p_cat.labels == ("EXC", "INH")
+    np.testing.assert_array_equal(p_cat.group_of_gid, [0, 0, 1, 1])
+    p_grid = SpatialPartition.from_grid(gids, coords, (2, 2))
+    np.testing.assert_array_equal(p_grid.group_of_gid, [0, 1, 2, 3])
+    p_q = SpatialPartition.from_grid(gids, coords, (2, 2), quantiles=True)
+    np.testing.assert_array_equal(p_q.group_of_gid, [0, 1, 2, 3])
+    p_light = SpatialPartition.from_sites(gids, coords, light)
+    np.testing.assert_array_equal(p_light.group_of_gid, [0, 1, 2, 3])
+    p_arr = SpatialPartition.from_sites(
+        gids, coords, np.array([[0.0, 0.0], [100.0, 200.0]])
+    )
+    np.testing.assert_array_equal(p_arr.group_of_gid, [0, 0, 1, 1])

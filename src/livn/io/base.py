@@ -15,7 +15,7 @@ import dataclasses
 import itertools
 import os
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as _np
 
@@ -1101,3 +1101,161 @@ def grid_positions(
         for ix, x in enumerate(xs)
     ]
     return _np.asarray(rows, dtype=_np.float64)
+
+
+@dataclasses.dataclass(frozen=True)
+class Partition:
+    """Generic topological or categorical mapping of source GIDs into discrete groups."""
+
+    group_of_gid: Any
+    gids_by_group: dict[int, Any]
+    labels: tuple[str, ...] | None = None
+
+    @property
+    def n_groups(self) -> int:
+        return len(self.gids_by_group)
+
+    @classmethod
+    def from_labels(cls, gids, labels) -> Partition:
+        """Build a categorical partition from per-GID labels (e.g. populations)."""
+        gids_arr = _np.asarray(gids, dtype=_np.int64).ravel()
+        label_arr = _np.asarray(labels, dtype=str).ravel()
+        unique = tuple(sorted(set(label_arr.tolist())))
+        max_gid = int(gids_arr.max()) if len(gids_arr) > 0 else 0
+        group_of_gid = _np.full(max_gid + 1, -1, dtype=_np.int64)
+        gids_by_group: dict[int, Any] = {}
+        for idx, name in enumerate(unique):
+            mask = label_arr == name
+            group_of_gid[gids_arr[mask]] = idx
+            gids_by_group[idx] = gids_arr[mask]
+        return cls(
+            group_of_gid=group_of_gid,
+            gids_by_group=gids_by_group,
+            labels=unique,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class SpatialPartition(Partition):
+    """Spatial :class:`Partition` carrying site/cell centers and bounding box."""
+
+    centers: Any = None
+    bounds: tuple[float, float, float, float] | None = None
+
+    @classmethod
+    def from_grid(
+        cls,
+        gids,
+        coords,
+        shape: tuple[int, int] = (4, 4),
+        *,
+        quantiles: bool = False,
+    ) -> SpatialPartition:
+        """Partition ``gids`` at ``coords`` into an ``nx x ny`` grid (or quantiles)."""
+        nx, ny = int(shape[0]), int(shape[1])
+        n_groups = nx * ny
+        gids_arr = _np.asarray(gids, dtype=_np.int64).ravel()
+        max_gid = int(gids_arr.max()) if len(gids_arr) > 0 else 0
+        group_of_gid = _np.full(max_gid + 1, -1, dtype=_np.int64)
+
+        if coords is None or len(coords) == 0:
+            order = _np.argsort(gids_arr)
+            ranks = _np.empty(len(gids_arr), dtype=_np.int64)
+            ranks[order] = _np.clip(
+                _np.arange(len(gids_arr)) * n_groups // max(len(gids_arr), 1),
+                0,
+                n_groups - 1,
+            )
+            group_of_gid[gids_arr] = ranks
+            hi = float(max(n_groups - 1, 1))
+            centers = _np.column_stack(
+                [_np.linspace(0.0, hi, n_groups), _np.zeros(n_groups)]
+            )
+            gids_by_group = {z: gids_arr[ranks == z] for z in range(n_groups)}
+            return cls(
+                group_of_gid=group_of_gid,
+                gids_by_group=gids_by_group,
+                centers=centers,
+                bounds=(0.0, hi, -1.0, 1.0),
+            )
+
+        xy = _np.asarray(coords, dtype=_np.float64)
+        xs, ys = xy[:, 0], xy[:, 1]
+        x_lo, x_hi = float(xs.min()), float(xs.max())
+        y_lo, y_hi = float(ys.min()), float(ys.max())
+        if quantiles:
+            x_edges = _np.quantile(xs, _np.linspace(0.0, 1.0, nx + 1)[1:-1])
+            y_edges = _np.quantile(ys, _np.linspace(0.0, 1.0, ny + 1)[1:-1])
+            gx = _np.searchsorted(x_edges, xs, side="left")
+            gy = _np.searchsorted(y_edges, ys, side="left")
+        else:
+            gx = _np.clip(
+                ((xs - x_lo) / max(x_hi - x_lo, 1e-6) * nx).astype(_np.int64),
+                0,
+                nx - 1,
+            )
+            gy = _np.clip(
+                ((ys - y_lo) / max(y_hi - y_lo, 1e-6) * ny).astype(_np.int64),
+                0,
+                ny - 1,
+            )
+        grp = gy * nx + gx
+        group_of_gid[gids_arr] = grp
+        centers = _np.zeros((n_groups, 2), dtype=_np.float64)
+        gids_by_group = {}
+        for z in range(n_groups):
+            mask = grp == z
+            gids_by_group[z] = gids_arr[mask]
+            if mask.any():
+                centers[z, 0] = float(xs[mask].mean())
+                centers[z, 1] = float(ys[mask].mean())
+            else:
+                centers[z, 0] = x_lo + ((z % nx + 0.5) / nx) * (x_hi - x_lo)
+                centers[z, 1] = y_lo + ((z // nx + 0.5) / ny) * (y_hi - y_lo)
+        return cls(
+            group_of_gid=group_of_gid,
+            gids_by_group=gids_by_group,
+            centers=centers,
+            bounds=(x_lo, x_hi, y_lo, y_hi),
+        )
+
+    @classmethod
+    def from_sites(cls, gids, coords, sites) -> SpatialPartition:
+        """Assign ``gids`` at ``coords`` to nearest sites (MEA, PatternedLight, or array)."""
+        gids_arr = _np.asarray(gids, dtype=_np.int64).ravel()
+        max_gid = int(gids_arr.max()) if len(gids_arr) > 0 else 0
+        group_of_gid = _np.full(max_gid + 1, -1, dtype=_np.int64)
+
+        if hasattr(sites, "electrode_coordinates"):
+            site_xy = _np.asarray(sites.electrode_coordinates, dtype=_np.float64)[
+                :, 1:3
+            ]
+        elif hasattr(sites, "spots"):
+            site_xy = _np.asarray(sites.spots, dtype=_np.float64)[:, 1:3]
+        else:
+            arr = _np.asarray(sites, dtype=_np.float64)
+            if arr.ndim != 2 or arr.shape[1] < 2:
+                raise ValueError(
+                    "sites must be an MEA/PatternedLight or a 2D array of coordinates"
+                )
+            site_xy = arr[:, 1:3] if arr.shape[1] >= 4 else arr[:, :2]
+
+        if coords is None or len(coords) == 0:
+            raise ValueError("nearest-site partition requires source coordinates")
+        xy = _np.asarray(coords, dtype=_np.float64)[:, :2]
+        d2 = ((xy[:, None, :] - site_xy[None, :, :]) ** 2).sum(axis=-1)
+        grp = _np.argmin(d2, axis=1).astype(_np.int64)
+        group_of_gid[gids_arr] = grp
+        gids_by_group = {z: gids_arr[grp == z] for z in range(len(site_xy))}
+        bounds = (
+            float(xy[:, 0].min()),
+            float(xy[:, 0].max()),
+            float(xy[:, 1].min()),
+            float(xy[:, 1].max()),
+        )
+        return cls(
+            group_of_gid=group_of_gid,
+            gids_by_group=gids_by_group,
+            centers=site_xy.copy(),
+            bounds=bounds,
+        )

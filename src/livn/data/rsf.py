@@ -259,6 +259,7 @@ def store(
     ext: Mapping[str, Mapping[str, Any]] | None = None,
     zone: str | bool | None = None,
     sortings: Mapping[str, Mapping] | None = None,
+    gather: bool = False,
 ) -> str | None:
     """Write ``run`` as an RSF session directory at ``path``.
 
@@ -360,7 +361,10 @@ def store(
     Returns:
         The session directory on the root rank, ``None`` elsewhere
     """
-    if run is None or not P.is_root(comm=getattr(env, "comm", None)):
+    comm = getattr(env, "comm", None)
+    if gather and comm is not None and run is not None and hasattr(run, "gather"):
+        run = run.gather(comm=comm, root=0)
+    if run is None or not P.is_root(comm=comm):
         return None
     _zarr()
 
@@ -5223,6 +5227,17 @@ class RsfRecording:
                     sections=series.sections,
                 )
         return run
+
+    def _sorting_arrays(self, segment: int = 0):
+        """Return ``(unit_ids, samples_zarr, unit_index_zarr, dt)`` for chunked spike reads."""
+        self._segment(segment)
+        store_path = os.path.join(self.path, "ground_truth/spikes.zarr")
+        if not _complete(store_path, storage=self._storage):
+            raise Missing(f"{self.path} stores no finished ground_truth/spikes.zarr")
+        group = _open_group(store_path, storage=self._storage)
+        units = np.asarray(_ids_array(_read(group, "unit_ids")), dtype=np.int64)
+        spikes_grp = group["spikes"]
+        return units, spikes_grp["sample_index"], spikes_grp["unit_index"], self._dt
 
     def conditions(self, segment=0, start=0, length=None):
         """The conditions of the stored run over a window, to project it again."""
