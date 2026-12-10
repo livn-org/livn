@@ -138,6 +138,22 @@ class MEA(IO):
         self._cell_induction = None
         self._induction_cache = None
 
+    @classmethod
+    def grid(
+        cls,
+        target,
+        shape: tuple[int, int] = (2, 2),
+        *,
+        margin: float = 0.3,
+        z: float = 5.0,
+        **kwargs,
+    ) -> MEA:
+        """Place an ``nx x ny`` grid of electrodes over ``target``."""
+        from livn.io.base import grid_positions
+
+        coords = grid_positions(target, shape=shape, margin=margin, z=z)
+        return cls(coords, **kwargs)
+
     def parameter_children(self) -> dict:
         return {"medium": self.medium}
 

@@ -341,3 +341,23 @@ def test_patterned_light_gaussian_profile_and_per_spot_irradiance():
 
     with pytest.raises(ValueError, match="irradiance must be scalar or shape"):
         PatternedLight(spots, irradiance=np.ones(3))
+
+
+def test_spatial_grid_io_constructors():
+    from livn.io import MEA, PatternedLight, grid_positions
+
+    pts = grid_positions((0.0, 100.0, 0.0, 200.0), shape=(2, 2), margin=0.3, z=5.0)
+    assert pts.shape == (4, 4)
+    np.testing.assert_allclose(pts[:, 1], [30.0, 70.0, 30.0, 70.0])
+    np.testing.assert_allclose(pts[:, 2], [60.0, 60.0, 140.0, 140.0])
+    np.testing.assert_allclose(pts[:, 3], 5.0)
+
+    light = PatternedLight.grid(
+        (0.0, 100.0, 0.0, 200.0), shape=(2, 2), margin=0.3, radius=25.0
+    )
+    assert light.spots.shape == (4, 4)
+    np.testing.assert_allclose(light.spots[:, 3], 25.0)
+
+    mea = MEA.grid((0.0, 1200.0, 0.0, 1200.0), shape=(4, 4), margin=0.0, z=0.0)
+    assert mea.electrode_coordinates.shape == (16, 4)
+    np.testing.assert_allclose(mea.electrode_coordinates[-1, 1:3], [1200.0, 1200.0])

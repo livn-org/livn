@@ -241,6 +241,22 @@ class PatternedLight(_Light):
         self._stack = ()
 
     @classmethod
+    def grid(
+        cls,
+        target,
+        shape: tuple[int, int] = (2, 2),
+        *,
+        margin: float = 0.3,
+        radius: float = 150.0,
+        **kwargs,
+    ) -> PatternedLight:
+        """Place an ``nx x ny`` grid of circular light spots over ``target``."""
+        from livn.io.base import grid_positions
+
+        spots = grid_positions(target, shape=shape, margin=margin, z=radius)
+        return cls(spots, **kwargs)
+
+    @classmethod
     def from_channels(cls, channels, **kwargs) -> PatternedLight:
         """The spots of a list of light channels, in sample um."""
         channels = list(channels)

@@ -1036,3 +1036,68 @@ else:
 
         # reduce over gids -> [batch, timestep, n_gids]
         return np.matmul(electrode_stimulus, matrix)
+
+
+def grid_positions(
+    target,
+    shape: tuple[int, int] = (2, 2),
+    *,
+    margin: float = 0.0,
+    z: float = 0.0,
+) -> np.ndarray:
+    """Return ``(nx * ny, 4)`` float64 ``[id, x, y, z]`` coordinates on a regular grid.
+
+    ``target`` may be a ``System`` (uses ``target.neuron_coordinates``), an
+    ``(N, >=2)`` coordinate array (``[gid, x, y, ...]`` when 4+ columns, else
+    ``[x, y, ...]``), or a ``(x_lo, x_hi, y_lo, y_hi)`` 4-tuple.
+    ``margin`` is the fractional inset from each edge (e.g. ``0.3`` places a
+    2x2 grid at 30% and 70% of the span).
+    """
+    import numpy as _np
+
+    nx, ny = int(shape[0]), int(shape[1])
+    if nx < 1 or ny < 1:
+        raise ValueError(f"grid shape must be positive, got {shape!r}")
+    if not (0.0 <= margin < 0.5):
+        raise ValueError(f"margin must lie in [0, 0.5), got {margin!r}")
+
+    if hasattr(target, "neuron_coordinates"):
+        coords = _np.asarray(target.neuron_coordinates, dtype=_np.float64)
+        xs, ys = coords[:, 1], coords[:, 2]
+        x_lo, x_hi = float(xs.min()), float(xs.max())
+        y_lo, y_hi = float(ys.min()), float(ys.max())
+    elif (
+        isinstance(target, (tuple, list))
+        and len(target) == 4
+        and all(isinstance(v, (int, float)) for v in target)
+    ):
+        x_lo, x_hi, y_lo, y_hi = (float(v) for v in target)
+    else:
+        arr = _np.asarray(target, dtype=_np.float64)
+        if arr.ndim != 2 or arr.shape[1] < 2:
+            raise ValueError(
+                "target must be a System, a (x_lo, x_hi, y_lo, y_hi) tuple, "
+                "or a 2D coordinate array"
+            )
+        offset = 1 if arr.shape[1] >= 4 else 0
+        x_lo, x_hi = float(arr[:, offset].min()), float(arr[:, offset].max())
+        y_lo, y_hi = float(arr[:, offset + 1].min()), float(arr[:, offset + 1].max())
+
+    x_span = x_hi - x_lo
+    y_span = y_hi - y_lo
+    xs = (
+        _np.array([x_lo + 0.5 * x_span])
+        if nx == 1
+        else _np.linspace(x_lo + margin * x_span, x_hi - margin * x_span, nx)
+    )
+    ys = (
+        _np.array([y_lo + 0.5 * y_span])
+        if ny == 1
+        else _np.linspace(y_lo + margin * y_span, y_hi - margin * y_span, ny)
+    )
+    rows = [
+        [iy * nx + ix, float(x), float(y), float(z)]
+        for iy, y in enumerate(ys)
+        for ix, x in enumerate(xs)
+    ]
+    return _np.asarray(rows, dtype=_np.float64)
