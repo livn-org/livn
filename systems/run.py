@@ -12,11 +12,12 @@ class Run(Interface):
     class Config(BaseModel):
         model_config = ConfigDict(extra="forbid")
 
-        system: str = "systems/graphs/EI"
+        system: str | dict = "systems/graphs/EI"
         model: ObjSpec = None
         io: ObjSpec = None
         selection: str | int | float | dict | None = None
         params: bool | dict = True
+        dt: float | None = None
         encoding: ObjSpec = None
         decoding: ObjSpec = ("livn.decoding.GatherAndMerge", {"duration": 60_000})
         figure: ObjSpec = None
@@ -43,7 +44,11 @@ class Run(Interface):
     def __call__(self):
         params = self.config.params
         if params is True:
-            params = Env.stored_params(self.config.system)
+            params = (
+                Env.stored_params(self.config.system)
+                if isinstance(self.config.system, str)
+                else {}
+            )
 
         env = livn.make(
             {
@@ -56,25 +61,32 @@ class Run(Interface):
             comm=P.comm(),
         )
 
-        decoding = import_instance(self.config.decoding)
-        encoding = import_instance(self.config.encoding)
-        figure = import_instance(self.config.figure)
+        try:
+            decoding = import_instance(self.config.decoding)
+            encoding = import_instance(self.config.encoding)
+            figure = import_instance(self.config.figure)
 
-        response = env(decoding=decoding, encoding=encoding)
+            if hasattr(decoding, "out_dir") and decoding.out_dir is None:
+                decoding.out_dir = self.local_directory()
 
-        if response is not None:
-            print(self.save_file(f"response_{P.rank()}.p", response), flush=True)
+            run_kwargs = {"dt": self.config.dt} if self.config.dt is not None else {}
+            response = env(decoding=decoding, encoding=encoding, **run_kwargs)
 
-        if figure is not None and P.is_root(comm=env.comm):
-            print(
-                figure(
-                    response,
-                    self.local_directory("figure.png"),
-                    env=env,
-                    encoding=encoding,
-                ),
-                flush=True,
-            )
+            if response is not None:
+                print(self.save_file(f"response_{P.rank()}.p", response), flush=True)
+
+            if figure is not None and P.is_root(comm=env.comm):
+                print(
+                    figure(
+                        response,
+                        self.local_directory("figure.png"),
+                        env=env,
+                        encoding=encoding,
+                    ),
+                    flush=True,
+                )
+        finally:
+            env.close()
 
     def on_write_meta_data(self):
         return P.rank() == 0
