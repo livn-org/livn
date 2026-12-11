@@ -1259,3 +1259,51 @@ class SpatialPartition(Partition):
             centers=site_xy.copy(),
             bounds=bounds,
         )
+
+    @classmethod
+    def from_env(
+        cls,
+        env,
+        shape: tuple[int, int] = (4, 4),
+        *,
+        population: str | None = None,
+        quantiles: bool = False,
+    ) -> SpatialPartition:
+        """Partition cells of ``env``."""
+        from livn.utils import P
+
+        comm = getattr(env, "comm", None)
+        part: SpatialPartition | None = None
+        if P.is_root(comm=comm):
+            if population is not None:
+                coords = _np.asarray(env.system.coordinate_array(population))
+                if len(coords) > 0:
+                    sim_gids = getattr(env, "selection", None)
+                    if isinstance(sim_gids, dict) and population in sim_gids:
+                        keep = _np.isin(
+                            coords[:, 0].astype(_np.int64),
+                            _np.asarray(sim_gids[population], dtype=_np.int64),
+                        )
+                        coords = coords[keep]
+                    part = cls.from_grid(
+                        coords[:, 0], coords[:, 1:], shape, quantiles=quantiles
+                    )
+                else:
+                    start, count = env.system.population_ranges[population]
+                    gids = _np.arange(
+                        int(start), int(start) + int(count), dtype=_np.int64
+                    )
+                    part = cls.from_grid(gids, None, shape)
+            else:
+                coords = _np.asarray(
+                    env.active_neuron_coordinates()
+                    if hasattr(env, "active_neuron_coordinates")
+                    else env.system.neuron_coordinates
+                )
+                part = cls.from_grid(
+                    coords[:, 0],
+                    coords[:, 1:] if coords.shape[1] > 1 else None,
+                    shape,
+                    quantiles=quantiles,
+                )
+        return P.broadcast(part, comm=comm) if comm is not None else part  # type: ignore[return-value]
