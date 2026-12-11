@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import os
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy
 
@@ -125,7 +125,7 @@ def identity(spec, comm: MPI.Intracomm | None = None) -> str | None:
 
 
 def resolve(
-    spec: System | str | int,
+    spec: System | str | os.PathLike | int | Mapping[str, Any],
     comm: MPI.Intracomm | None = None,
 ) -> System:
     if isinstance(spec, bool):

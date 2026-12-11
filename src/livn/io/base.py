@@ -1110,10 +1110,19 @@ class Partition:
     group_of_gid: Any
     gids_by_group: dict[int, Any]
     labels: tuple[str, ...] | None = None
+    local_gids: frozenset[int] | None = None
 
     @property
     def n_groups(self) -> int:
         return len(self.gids_by_group)
+
+    def local(self, env) -> Partition:
+        """Return a copy annotated with ``env``'s rank-local GIDs."""
+        cells = getattr(env, "cells", None)
+        if not cells:
+            return self
+        gids = frozenset(int(g) for pop_cells in cells.values() for g in pop_cells)
+        return dataclasses.replace(self, local_gids=gids)
 
     @classmethod
     def from_labels(cls, gids, labels) -> Partition:
@@ -1306,4 +1315,6 @@ class SpatialPartition(Partition):
                     shape,
                     quantiles=quantiles,
                 )
-        return P.broadcast(part, comm=comm) if comm is not None else part  # type: ignore[return-value]
+        resolved = P.broadcast(part, comm=comm) if comm is not None else part
+        assert resolved is not None
+        return resolved.local(env)  # type: ignore[return-value]

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+import numpy as _np
 
 if TYPE_CHECKING:
     from livn.types import Array, Float, Int
@@ -415,6 +417,55 @@ class Stimulus:
         """
         return cls(
             array=current, dt=dt, gids=gids, input_mode="current", units="nA", **extra
+        )
+
+    @classmethod
+    def from_partition(
+        cls,
+        partition: Any,
+        values: Float[Array, "timestep n_groups"],
+        *,
+        dt: float = 1.0,
+        input_mode: str = "current",
+        units: str = "nA",
+        **extra,
+    ) -> Stimulus | None:
+        """Broadcast per-group ``values`` to each group's GIDs."""
+        arr = _np.asarray(values, dtype=_np.float32)
+        if arr.ndim != 2:
+            raise ValueError(
+                f"from_partition expects a 2D (timestep, n_groups) array, got {arr.shape}"
+            )
+        active = [g for g in range(arr.shape[1]) if _np.any(arr[:, g] != 0.0)]
+        if not active:
+            return None
+        local_gids = getattr(partition, "local_gids", None)
+        per_group: list[tuple[int, _np.ndarray]] = []
+        for g in active:
+            gids_g = _np.asarray(partition.gids_by_group[g], dtype=_np.int64)
+            if local_gids is not None:
+                gids_g = _np.asarray(
+                    [gid for gid in gids_g.tolist() if gid in local_gids],
+                    dtype=_np.int64,
+                )
+            if len(gids_g) > 0:
+                per_group.append((g, gids_g))
+        if not per_group:
+            return None
+        all_gids = _np.concatenate([gids_g for _g, gids_g in per_group])
+        out = _np.zeros((arr.shape[0], len(all_gids)), dtype=_np.float32)
+        offset = 0
+        for g, gids_g in per_group:
+            n_g = len(gids_g)
+            out[:, offset : offset + n_g] = arr[:, g : g + 1]
+            offset += n_g
+        return cls(
+            array=out,
+            dt=dt,
+            gids=all_gids,
+            input_mode=input_mode,
+            units=units,
+            **extra,
         )
 
     @classmethod
