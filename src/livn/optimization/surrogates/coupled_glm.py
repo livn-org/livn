@@ -35,16 +35,27 @@ class CoupledGLM(eqx.Module):
     n_channels: int = eqx.field(static=True)
     n_actions: int = eqx.field(static=True)
     history_length: int = eqx.field(static=True)
+    include_history: bool = eqx.field(static=True, default=True)
     observation_kind: str = eqx.field(static=True, default="count")
     conditional_independent: bool = eqx.field(static=True, default=False)
 
-    def __init__(self, n_channels, n_actions, history_length=8, n_basis=4, *, key=None):
+    def __init__(
+        self,
+        n_channels,
+        n_actions,
+        history_length=8,
+        n_basis=4,
+        *,
+        include_history: bool = True,
+        key=None,
+    ):
         del key
         if n_channels < 1 or n_actions < 0:
             raise ValueError("Invalid observation or action dimensions")
         self.n_channels = int(n_channels)
         self.n_actions = int(n_actions)
         self.history_length = int(history_length)
+        self.include_history = bool(include_history)
         self.basis = raised_cosine_basis(history_length, n_basis)
         self.history_weights = jnp.zeros((n_channels, n_basis * n_channels))
         self.action_weights = jnp.zeros((n_channels, n_actions))
@@ -69,11 +80,9 @@ class CoupledGLM(eqx.Module):
 
     def log_mean(self, state, action, stimulus_state=None):
         action = jnp.asarray(action, dtype=self.bias.dtype)
-        log_mean = (
-            self.bias
-            + self.history_weights @ self.features(state)
-            + self.action_weights @ action
-        )
+        log_mean = self.bias + self.action_weights @ action
+        if self.include_history:
+            log_mean = log_mean + self.history_weights @ self.features(state)
         if stimulus_state is not None:
             log_mean = log_mean + self.stimulus_weights @ self.features(stimulus_state)
         return log_mean
@@ -181,13 +190,38 @@ class CoupledGLM(eqx.Module):
         return pen
 
     def fit_spec(self):
+        if self.include_history:
+
+            def params(model):
+                return (
+                    model.history_weights,
+                    model.action_weights,
+                    model.stimulus_weights,
+                    model.bias,
+                )
+        else:
+
+            def params(model):
+                return (
+                    model.action_weights,
+                    model.stimulus_weights,
+                    model.bias,
+                )
+
         return {
-            "params": lambda model: (
-                model.history_weights,
-                model.action_weights,
-                model.stimulus_weights,
-                model.bias,
-            ),
+            "params": params,
             "prior": self.default_prior,
             "max_learning_rate": 3e-3,
         }
+
+
+class StimulusGLM(CoupledGLM):
+    def __init__(self, n_channels, n_actions, history_length=8, n_basis=4, *, key=None):
+        super().__init__(
+            n_channels,
+            n_actions,
+            history_length=history_length,
+            n_basis=n_basis,
+            include_history=False,
+            key=key,
+        )

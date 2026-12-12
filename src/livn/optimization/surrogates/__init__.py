@@ -3,7 +3,7 @@
 from typing import Any
 
 from .bandit import LinUCB
-from .coupled_glm import CoupledGLM
+from .coupled_glm import CoupledGLM, StimulusGLM
 from .exp_filter import ExpFilterBank
 from .latent_ode import ControlledLatentODE
 from .null import EmpiricalNull
@@ -14,6 +14,8 @@ from .stndt import STNDT, CausalSTNDT, STNDTConfig
 _REGISTRY: dict[str, Any] = {
     "null": EmpiricalNull,
     "empiricalnull": EmpiricalNull,
+    "stimulus_glm": StimulusGLM,
+    "stimulusglm": StimulusGLM,
     "coupled_glm": CoupledGLM,
     "coupledglm": CoupledGLM,
     "s5": S5,
@@ -46,7 +48,7 @@ def make(
     if cls is None:
         raise ValueError(
             f"Unknown surrogate {name!r}; choose one of "
-            f"{sorted({'null', 'coupled_glm', 's5', 'pets_ensemble', 'latent_ode', 'stndt', 'exp_filter', 'linucb'})}"
+            f"{sorted({'null', 'stimulus_glm', 'coupled_glm', 's5', 'pets_ensemble', 'latent_ode', 'stndt', 'exp_filter', 'linucb'})}"
         )
     return cls.make(
         n_channels,
@@ -71,5 +73,6 @@ __all__ = [
     "LinUCB",
     "ProbabilisticEnsemble",
     "STNDTConfig",
+    "StimulusGLM",
     "make",
 ]
