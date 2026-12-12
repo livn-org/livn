@@ -9,10 +9,13 @@
 A classical coupled point-process generalised linear model (Pillow et al., 2008) using raised-cosine basis filters over past network activity and stimulation history. Because the objective is convex and data-efficient, `CoupledGLM` can serve as a primary low-data statistical baseline that tests how much of a system's evoked and recurrent dynamics can be captured by linear-nonlinear regression before introducing latent state or deep nonlinearities.
 
 ```python
-from livn.optimization.surrogates import CoupledGLM
+from livn.optimization.surrogates import CoupledGLM, StimulusGLM
 
 model = CoupledGLM(n_channels=8, n_actions=2, history_length=20, n_basis=4)
+stim_only = StimulusGLM(n_channels=8, n_actions=2, history_length=20, n_basis=4)
 ```
+
+`StimulusGLM` is the stimulus-only ablation (`CoupledGLM(..., include_history=False)`) that retains the intercept, current action, and lagged stimulus basis filters while omitting spike-history terms, isolating how much of the population response is explained by the stimulation schedule alone.
 
 ## State-space sequence models
 
