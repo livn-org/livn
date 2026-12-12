@@ -3,6 +3,7 @@
 import os
 import sys
 import time
+from typing import Any
 
 import numpy as np
 from machinable.utils import save_file
@@ -47,7 +48,7 @@ system_name = os.path.basename(system)
 
 model = ReducedCalciumSomaDendrite()
 io = MEA.from_json(os.path.join(system, "mea.json"))
-env = Env(system, model, io).init()
+env: Any = Env(system, model, io).init()
 
 env.apply_model_defaults()
 

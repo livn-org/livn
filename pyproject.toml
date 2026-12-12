@@ -135,7 +135,7 @@ ignore = [
 ]
 
 [tool.ty.src]
-include = ["src"]
+include = ["src", "benchmarks"]
 
 [tool.ruff.format]
 exclude = ["*.md"]

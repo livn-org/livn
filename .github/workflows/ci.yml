@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - run: uv sync --group dev --extra optimization
-      - run: uv run ty check src/livn/optimization
+      - run: uv run ty check src/livn/optimization benchmarks
 
   fast:
     runs-on: ubuntu-latest
