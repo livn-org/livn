@@ -304,6 +304,8 @@ def evaluate_paired_ipc(
     context: int = 10,
     max_lag: int = 4,
     ridge_grid: Sequence[float] = DEFAULT_RIDGE_GRID,
+    keep_channels: Sequence[int] | None = None,
+    spike_thin: float | None = None,
     seed: int = 0,
 ) -> dict[str, Any]:
     from livn.io import SpatialPartition
@@ -330,6 +332,12 @@ def evaluate_paired_ipc(
         "test": [],
     }
 
+    keep_idx = (
+        np.asarray(list(keep_channels), dtype=np.int64)
+        if keep_channels is not None
+        else None
+    )
+    thin_rng = np.random.default_rng(seed + 7919)
     for rec_entry in manifest["streams"]:
         split = str(rec_entry["split"])
         rsf_path = root / rec_entry["path"]
@@ -338,9 +346,12 @@ def evaluate_paired_ipc(
             g = livn.data.group_sources(rec, (grid_x, grid_y))
             assert isinstance(g, SpatialPartition)
             grid = g
-        obs = np.asarray(
-            livn.data.bin_spikes(rec, bin_size, groups=grid).values, dtype=np.float32
-        ).T
+        binned = livn.data.bin_spikes(rec, bin_size, groups=grid)
+        if spike_thin is not None and spike_thin > 0.0:
+            binned = binned.degrade(spike_thin=spike_thin, rng=thin_rng)
+        obs = np.asarray(binned.values, dtype=np.float32).T
+        if keep_idx is not None:
+            obs = obs[:, keep_idx]
         act = livn.data.bin_inputs(rec, bin_size, spatial=True, bounds=grid.bounds)
         symbols = np.asarray(rec_entry["symbols"], dtype=np.float64)
 

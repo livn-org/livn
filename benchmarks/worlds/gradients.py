@@ -357,20 +357,40 @@ def run_gradient_alignment_benchmark(
     steps_per_bin = round(bin_size / sim_dt)
     _ = env.cell_stimulus(jnp.zeros((1, 4), dtype=jnp.float32), dt=sim_dt)
 
-    def _sim_zone_activity(u_bins: jax.Array) -> jax.Array:
+    layout_run = env.run(1.0, dt=sim_dt)
+    v_sections = getattr(layout_run, "voltage_sections", None)
+    v_ids = np.asarray(getattr(layout_run, "voltage_ids", gids), dtype=np.int64)
+    if v_sections is not None:
+        soma_rows = np.where(np.asarray(v_sections) == "soma")[0]
+    else:
+        soma_rows = np.arange(len(gids), dtype=np.int64)
+    soma_gids = v_ids[soma_rows]
+    soma_rows_j = jnp.asarray(soma_rows, dtype=jnp.int32)
+    zone_mat_aligned = np.zeros((n_zones, len(soma_gids)), dtype=np.float32)
+    gid_to_soma_col = {int(g): i for i, g in enumerate(soma_gids)}
+    for z_idx, z_gids in partition.gids_by_group.items():
+        if len(z_gids) == 0:
+            continue
+        for g in z_gids:
+            col = gid_to_soma_col.get(int(g))
+            if col is not None:
+                zone_mat_aligned[int(z_idx), col] = 1.0 / len(z_gids)
+    zone_mat = jnp.asarray(zone_mat_aligned, dtype=jnp.float32)
+
+    def _run_zone_activity(
+        u_bins: jax.Array, *, y0: Any = None
+    ) -> tuple[jax.Array, Any]:
         u_sim = jnp.repeat(u_bins, steps_per_bin, axis=0)
         stim = env.cell_stimulus(u_sim, dt=sim_dt)
-        run = env.run(int(u_bins.shape[0]) * bin_size, stim, dt=sim_dt)
-        v_soma = run.voltage[: len(gids), :-1]
+        run = env.run(int(u_bins.shape[0]) * bin_size, stim, dt=sim_dt, y0=y0)
+        v_soma = run.voltage[soma_rows_j, :-1]
         n_bins = int(u_bins.shape[0])
         v_binned = v_soma[:, : n_bins * steps_per_bin].reshape(
-            len(gids), n_bins, steps_per_bin
+            len(soma_rows), n_bins, steps_per_bin
         )
         rate_proxy = 25.0 * jax.nn.sigmoid((v_binned + 25.0) / 4.0)
         cell_bins = jnp.mean(rate_proxy, axis=-1)
-        return (zone_mat @ cell_bins).T
-
-    sim_jit = eqx.filter_jit(_sim_zone_activity)
+        return (zone_mat @ cell_bins).T, run.state
 
     # 1. Generate logged probing session (sites 0, 1, 2 only; site 3 unseen)
     rng = np.random.default_rng(seed)
@@ -384,15 +404,29 @@ def run_gradient_alignment_benchmark(
         u_logged_np[b : b + width_bins, site] = amp
         b += 6
 
-    rate_logged = np.asarray(sim_jit(jnp.asarray(u_logged_np)), dtype=np.float32)
+    i_train = int(0.65 * n_logged_bins)
+    i_dev = int(0.80 * n_logged_bins)
+    rate_prefix, y_probe = _run_zone_activity(jnp.asarray(u_logged_np[:i_dev]))
+    rate_suffix, _ = _run_zone_activity(jnp.asarray(u_logged_np[i_dev:]), y0=y_probe)
+    rate_logged = np.concatenate(
+        [
+            np.asarray(rate_prefix, dtype=np.float32),
+            np.asarray(rate_suffix, dtype=np.float32),
+        ],
+        axis=0,
+    )
     obs_logged = rng.poisson(np.maximum(rate_logged, 0.0)).astype(np.float32)
     act_logged = np.asarray(
         spatial_project_jax(jnp.asarray(u_logged_np), site_xy, bounds, scale=1.0),
         dtype=np.float32,
     )
 
-    i_train = int(0.65 * n_logged_bins)
-    i_dev = int(0.80 * n_logged_bins)
+    def _sim_zone_activity(u_bins: jax.Array) -> jax.Array:
+        rates, _ = _run_zone_activity(u_bins, y0=y_probe)
+        return rates
+
+    sim_jit = eqx.filter_jit(_sim_zone_activity)
+
     train_obs, train_act = obs_logged[:i_train], act_logged[:i_train]
     dev_obs, dev_act = obs_logged[i_train:i_dev], act_logged[i_train:i_dev]
     test_obs, test_act = obs_logged[i_dev:], act_logged[i_dev:]

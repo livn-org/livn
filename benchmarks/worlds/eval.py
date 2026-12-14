@@ -92,6 +92,7 @@ def participation_ratio(x: np.ndarray) -> float:
 
 
 def _deep_world_zone_voltage(
+    logged_rec: Any,
     wdir: Path,
     grid: Any,
     *,
@@ -102,27 +103,21 @@ def _deep_world_zone_voltage(
     vpath = wdir / "logged.rsf" / "ground_truth" / "voltage.zarr"
     if not vpath.exists():
         return None
-    try:
-        import zarr
+    series = logged_rec.ground_truth("voltage")
+    vals = np.asarray(series.values, dtype=np.float32)
+    gids = np.asarray(series.ids, dtype=np.int64)
+    sections = series.sections
+    dt = float(series.dt)
 
-        root = zarr.open_group(str(vpath), mode="r")
-        vals = np.asarray(root["values"], dtype=np.float32)
-        gids = np.asarray(root["gids"], dtype=np.int64)
-        sections = (
-            np.asarray(root["sections"]) if "sections" in root else np.zeros_like(gids)
-        )
-        raw_dt: Any = root.attrs.get("dt", 1.0)
-        dt = float(raw_dt)
-    except Exception:
-        return None
-
-    if sections.dtype.kind in ("U", "S", "O"):
-        soma_mask = np.array([str(s) == "soma" for s in sections], dtype=bool)
-        if soma_mask.any():
+    if sections is not None:
+        sec_arr = np.asarray(sections)
+        if sec_arr.dtype.kind in ("U", "S", "O"):
+            soma_mask = np.array([str(s) == "soma" for s in sec_arr], dtype=bool)
+            if soma_mask.any():
+                vals, gids = vals[soma_mask], gids[soma_mask]
+        elif np.any(sec_arr == 0):
+            soma_mask = sec_arr == 0
             vals, gids = vals[soma_mask], gids[soma_mask]
-    elif np.any(sections == 0):
-        soma_mask = sections == 0
-        vals, gids = vals[soma_mask], gids[soma_mask]
 
     start_idx = max(0, round(warmup / dt))
     step = max(1, round(bin_size / dt))
@@ -262,12 +257,15 @@ def evaluate_world(
     grid = livn.data.group_sources(logged_rec, (grid_x, grid_y))
     assert isinstance(grid, SpatialPartition)
     deg = _degradation_kwargs(degradation)
-    obs = np.asarray(
-        livn.data.bin_spikes(logged_rec, bin_size, groups=grid, start=warmup)
-        .degrade(**deg, rng=deg_rng)
-        .values,
-        dtype=np.float32,
-    ).T
+    logged_series = livn.data.bin_spikes(
+        logged_rec, bin_size, groups=grid, start=warmup
+    ).degrade(**deg, rng=deg_rng)
+    obs = np.asarray(logged_series.values, dtype=np.float32).T
+    kept_channels = (
+        [int(i) for i in logged_series.ids.tolist()]
+        if logged_series.ids is not None
+        else list(range(obs.shape[-1]))
+    )
     act = livn.data.bin_inputs(
         logged_rec, bin_size, spatial=True, bounds=grid.bounds, start=warmup
     )
@@ -347,7 +345,7 @@ def evaluate_world(
 
     gt_pr = participation_ratio(test_obs)
     zone_voltage = _deep_world_zone_voltage(
-        wdir, grid, warmup=warmup, bin_size=bin_size, n_bins=n_total
+        logged_rec, wdir, grid, warmup=warmup, bin_size=bin_size, n_bins=n_total
     )
 
     master_key = jax.random.key(seed)
@@ -588,6 +586,8 @@ def evaluate_world(
             grid_y=grid_y,
             bin_size=bin_size,
             context=context,
+            keep_channels=kept_channels if degradation == "channel_drop_50" else None,
+            spike_thin=deg.get("spike_thin"),
             seed=seed,
         )
         ipc_controls = {
