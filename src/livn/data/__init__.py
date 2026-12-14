@@ -93,6 +93,34 @@ _RSF_COMPONENT_PATTERNS: dict[str, tuple[str, ...]] = {
 }
 
 
+_RSF_BUCKET_EXCLUDES: dict[str, list[str]] = {
+    "spikes": [
+        "**/ground_truth/voltage.zarr/**",
+        "**/ground_truth/currents.zarr/**",
+        "**/traces.zarr/traces_seg*/**",
+        "ipc/**",
+    ],
+    "traces": [
+        "**/ground_truth/voltage.zarr/**",
+        "**/ground_truth/currents.zarr/**",
+        "ipc/**",
+    ],
+    "all": [],
+}
+
+
+def _hf_bucket_cache_root(
+    bucket_id: str, cache_dir: str | os.PathLike | None = None
+) -> str:
+    if cache_dir is not None:
+        base = os.fspath(cache_dir)
+    else:
+        from huggingface_hub.constants import HF_HUB_CACHE
+
+        base = os.path.join(HF_HUB_CACHE, "buckets")
+    return os.path.join(base, bucket_id.replace("/", "--"))
+
+
 def _hf_rsf_snapshot(
     uri: str,
     *,
@@ -101,12 +129,36 @@ def _hf_rsf_snapshot(
     cache_dir: str | os.PathLike | None = None,
     token: str | bool | None = None,
 ) -> str:
-    """Download an ``hf://<owner>/<repo>/<subpath>`` RSF session selectively."""
+    """Download an ``hf://<owner>/<repo>/<subpath>`` or ``hf://buckets/<owner>/<bucket>/<subpath>`` RSF session selectively."""
     if components not in _RSF_COMPONENT_PATTERNS:
         raise ValueError(
             f"unknown components {components!r}; choose one of "
             f"{sorted(_RSF_COMPONENT_PATTERNS)}"
         )
+    if uri.startswith("hf://buckets/"):
+        body = uri[len("hf://buckets/") :].strip("/")
+        parts = body.split("/", 2)
+        if len(parts) < 2:
+            raise ValueError(
+                f"expected hf://buckets/<owner>/<bucket>[/<subpath>], got {uri!r}"
+            )
+        bucket_id = f"{parts[0]}/{parts[1]}"
+        subpath = parts[2].strip("/") if len(parts) == 3 else ""
+        root = _hf_bucket_cache_root(bucket_id, cache_dir=cache_dir)
+        dest = os.path.join(root, subpath) if subpath else root
+        os.makedirs(dest, exist_ok=True)
+        from huggingface_hub import HfApi
+
+        excludes = _RSF_BUCKET_EXCLUDES[components] or None
+        HfApi().sync_bucket(
+            source=uri.rstrip("/"),
+            dest=dest,
+            exclude=excludes,
+            quiet=True,
+            token=token,
+        )
+        return dest
+
     body = uri[len("hf://") :].strip("/")
     parts = body.split("/", 2)
     if len(parts) < 2:
