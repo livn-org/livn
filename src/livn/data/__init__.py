@@ -97,7 +97,7 @@ _RSF_BUCKET_EXCLUDES: dict[str, list[str]] = {
     "spikes": [
         "**/ground_truth/voltage.zarr/**",
         "**/ground_truth/currents.zarr/**",
-        "**/traces.zarr/traces_seg*/**",
+        "**/traces.zarr/traces_seg*/c/**",
         "ipc/**",
     ],
     "traces": [

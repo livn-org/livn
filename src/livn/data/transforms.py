@@ -235,7 +235,7 @@ def _stimulus_site_xy(recording) -> tuple[np.ndarray | None, bool]:
             ],
             dtype=np.float64,
         )
-        is_elec = any(c.get("kind") == "electrical" for c in stim_ch)
+        is_elec = any(c.get("kind") in ("electrical", "electrode") for c in stim_ch)
         return xy, is_elec
 
     io = getattr(recording, "io", None)

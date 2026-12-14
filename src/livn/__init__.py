@@ -68,8 +68,22 @@ def make(source="EI", *, cls=None, **kwargs):
         sim = getattr(source, "simulation", None)
         if isinstance(sim, Mapping):
             regen = sim.get("regenerate")
-            if isinstance(regen, Mapping) and "system" in regen:
-                return dict(regen)
+            if isinstance(regen, Mapping):
+                if "system" in regen:
+                    return dict(regen)
+                if "system_spec" in regen:
+                    doc = {
+                        k: v
+                        for k, v in regen.items()
+                        if k not in ("system_spec", "noise_stream")
+                    }
+                    doc["system"] = regen["system_spec"]
+                    model = sim.get("model")
+                    if "model" not in doc and model is not None:
+                        doc["model"] = (
+                            {"cls": model} if isinstance(model, str) else model
+                        )
+                    return doc
 
         return {"system": source}
 

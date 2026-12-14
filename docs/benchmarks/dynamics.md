@@ -45,7 +45,7 @@ When stimulation is active in a `10 ms` bin, active site coordinates are amplitu
    - **Unseen site (Spatial OOD):** the same `1×` pulse at held-out site `3`, never stimulated during the logged session.
    - **2× dose / duration (Dose OOD):** doubled width (`50 ms`) or doubled biphasic amplitude (`50 µA`) at training site `0`.
    Counterfactual MAE is reported overall with a 95% bootstrap confidence interval and broken down by branch role.
-3. **Offline Decision Regret & Ranking:** Treating the world's frozen branches (`quiet` plus all stimulated branches — `7` candidates for monolayers, `4` for CA1) as a discrete intervention menu, each surrogate rolls out every candidate trajectory to obtain scalar predicted contrasts `pred[i]`. For each quartile target `target ∈ {25%, 50%, 75%, 100%}` of `span = max(gt) − min(gt)`, the surrogate selects `i* = argmin(|pred − target|)` and incurs normalised regret `(|gt[i*] − target| − err_min) / (err_max − err_min)`. Averaging across the four quartiles yields **Decision Regret** (`0` = oracle, `1` = worst choice), which requires both accurate ordering *and* calibrated magnitudes; **Rank τ** (and `top1_acc`) isolate scale-invariant ordering.
+3. **Offline Decision Regret & Ranking:** Treating each world's four distinct candidate interventions (`quiet`, `matched`, `ood_site`, and `ood_dose` — repeated across `2` snapshots × `3` noise streams = `24` branch runs per monolayer world, or `1` snapshot × `3` noise streams = `12` per CA1 world) as a discrete intervention menu, each surrogate rolls out every candidate trajectory to obtain scalar predicted contrasts `pred[i]`. For each quartile target `target ∈ {25%, 50%, 75%, 100%}` of `span = max(gt) − min(gt)`, the surrogate selects `i* = argmin(|pred − target|)` and incurs normalised regret `(|gt[i*] − target| − err_min) / (err_max − err_min)`. Averaging across the four quartiles yields **Decision Regret** (`0` = oracle, `1` = worst choice), which requires both accurate ordering *and* calibrated magnitudes; **Rank τ** (and `top1_acc`) isolate scale-invariant ordering.
 4. **Observation Robustness:** Every world is evaluated under three recording conditions applied consistently to both the logged session and counterfactual branches via `livn.run.Series.degrade`: **Clean (`none`)**, **50% Channel Dropout (`channel_drop_50`)**, and **50% Spike Thinning (`spike_thin_50`)**.
 5. **Representation & Dimensionality Diagnostics:**
    - **Intrinsic Dimensionality (Participation Ratio):** Compares the effective dimensionality `PR = (Σ λ_i)² / Σ (λ_i²)` of simulated population trajectories against ground-truth held-out activity (`pr_ratio` near `1.0` indicates matched dimensionality).
@@ -82,7 +82,7 @@ class MyPoissonSurrogate:
         mean = np.broadcast_to(self.rates, (len(actions), len(self.rates)))
         return Distribution(mean, mean)
 
-world = catalog("livn-org/worlds").query("regime == 'bursty'").first()
+world = catalog().query("regime == 'bursty'").first()
 
 # Mix built-in baselines, custom classes, and pre-trained instances
 report = world.evaluate(

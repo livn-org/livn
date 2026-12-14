@@ -28,13 +28,13 @@ Use the explorer below to inspect each circuit's 3D spatial layout, stimulation 
 
 ## Quickstart
 
-Browse and filter worlds lazily with `benchmarks.worlds.catalog` without downloading unused archives. Worlds and baselines are versioned together by the `livn` release version:
+Install the `benchmarks` workspace package from a `livn` checkout (`uv sync --package benchmarks --extra optimization`), then browse and filter worlds lazily with `benchmarks.worlds.catalog` (defaulting to the public Hugging Face bucket `hf://buckets/livn-org/worlds`).
 
 ```python
 from benchmarks.worlds import catalog
 
 # Filter by circuit, dynamical regime, or actuation modality
-cat = catalog("livn-org/worlds")
+cat = catalog()
 world = cat.query("regime == 'bursty' and actuation == 'optical'").first()
 
 # Open the logged session and counterfactual branches as livn Recordings

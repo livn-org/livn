@@ -1074,10 +1074,11 @@ class Env(Protocol):
 
         system = resolve(described, comm=kwargs.get("comm"))
 
+        io = kwargs.pop("io", None)
         env = cls(
             system,
             model=_build(document.get("model")),
-            io=_io_on_system(document.get("io"), system),
+            io=_io_on_system(document.get("io"), system) if io is None else io,
             **kwargs,
         )
         env.meta = dict(document.get("meta") or {})

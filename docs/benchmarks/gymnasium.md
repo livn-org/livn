@@ -32,7 +32,7 @@ JAX_PLATFORMS=cpu LIVN_BACKEND=diffrax python -c "
 from benchmarks.worlds import run_gradient_alignment_benchmark
 report = run_gradient_alignment_benchmark(
     total_cells=80,
-    logged_duration=2000,
+    logged_duration=30000,
     steps=150,
     output_path='gradient_alignment.json',
 )
@@ -56,14 +56,16 @@ from benchmarks.worlds import catalog
 
 # 1. Select any standardized world from the catalog
 world = (
-    catalog("livn-org/worlds")
+    catalog()
     .query("family == 'E3I' and regime == 'bursty' and actuation == 'optical'")
     .first()
 )
 
 # 2. Define an Encoding (agent action -> world stimulus) and Decoding (spikes -> task action)
 class FourSpotEncoding(Encoding):
-    input_space = gym.spaces.Box(low=0.0, high=1.0, shape=(4,), dtype=np.float32)
+    @property
+    def input_space(self):
+        return gym.spaces.Box(low=0.0, high=1.0, shape=(4,), dtype=np.float32)
 
     def __call__(self, env, t_end, inputs):
         arr = np.repeat(np.asarray(inputs, dtype=np.float32)[None, :], int(t_end), axis=0)
@@ -79,7 +81,7 @@ class RateThresholdDecoder(Decoding):
 decoding = Pipe(
     duration=100,
     stages=[
-        RateThresholdDecoder(),
+        RateThresholdDecoder(duration=100),
         GymStep(gym.make("CartPole-v1")),
     ],
 )
