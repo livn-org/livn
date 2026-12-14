@@ -137,7 +137,7 @@ case "$cmd" in
     # shellcheck disable=SC2086
     ruff check $tracked_files
     unit_suffix_check
-    ty check src/livn/optimization benchmarks
+    ty check src/livn/optimization benchmarks/worlds
     ;;
 
   fast)

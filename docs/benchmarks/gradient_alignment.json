@@ -1,0 +1,824 @@
+{
+  "livn_version": "3.2.0",
+  "backend": "diffrax",
+  "tasks": [
+    "pendulum",
+    "mountain_car",
+    "reacher"
+  ],
+  "n_states_per_task": {
+    "pendulum": 4,
+    "mountain_car": 4,
+    "reacher": 4
+  },
+  "n_probes": 6,
+  "total_cells": 80,
+  "logged_duration": 30000,
+  "bin_size": 10,
+  "horizon": 5,
+  "decoders": [
+    "linear_spatial",
+    "nonlinear_tanh"
+  ],
+  "elapsed_s": 721.62,
+  "models": {
+    "null": {
+      "fit_s": 0.0,
+      "forward_nll": 0.35557,
+      "tasks": {
+        "pendulum": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "id": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "ood_site": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "id": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "ood_site": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            }
+          }
+        },
+        "mountain_car": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "id": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "ood_site": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "id": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "ood_site": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            }
+          }
+        },
+        "reacher": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "id": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "ood_site": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "id": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            },
+            "ood_site": {
+              "grad_cosine": 0.0,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0
+            }
+          }
+        }
+      }
+    },
+    "stimulus_glm": {
+      "fit_s": 6.35,
+      "forward_nll": 0.33498,
+      "tasks": {
+        "pendulum": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.0342,
+              "sign_agreement": 0.5229,
+              "first_order_transfer": 0.2497
+            },
+            "id": {
+              "grad_cosine": 0.1884,
+              "sign_agreement": 0.5625,
+              "first_order_transfer": 0.6015
+            },
+            "ood_site": {
+              "grad_cosine": -0.1201,
+              "sign_agreement": 0.4833,
+              "first_order_transfer": -0.1021
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.1317,
+              "sign_agreement": 0.5812,
+              "first_order_transfer": 0.7683
+            },
+            "id": {
+              "grad_cosine": 0.4334,
+              "sign_agreement": 0.6333,
+              "first_order_transfer": 0.8944
+            },
+            "ood_site": {
+              "grad_cosine": -0.17,
+              "sign_agreement": 0.5292,
+              "first_order_transfer": 0.6421
+            }
+          }
+        },
+        "mountain_car": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.2873,
+              "sign_agreement": 0.6042,
+              "first_order_transfer": 0.635
+            },
+            "id": {
+              "grad_cosine": 0.0236,
+              "sign_agreement": 0.5625,
+              "first_order_transfer": 0.1873
+            },
+            "ood_site": {
+              "grad_cosine": 0.5511,
+              "sign_agreement": 0.6458,
+              "first_order_transfer": 1.0826
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": -0.0325,
+              "sign_agreement": 0.4805,
+              "first_order_transfer": 0.9537
+            },
+            "id": {
+              "grad_cosine": -0.1205,
+              "sign_agreement": 0.4667,
+              "first_order_transfer": 1.3926
+            },
+            "ood_site": {
+              "grad_cosine": 0.0555,
+              "sign_agreement": 0.4944,
+              "first_order_transfer": 0.5148
+            }
+          }
+        },
+        "reacher": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.0307,
+              "sign_agreement": 0.5062,
+              "first_order_transfer": 0.3812
+            },
+            "id": {
+              "grad_cosine": 0.0724,
+              "sign_agreement": 0.5125,
+              "first_order_transfer": 0.8488
+            },
+            "ood_site": {
+              "grad_cosine": -0.011,
+              "sign_agreement": 0.5,
+              "first_order_transfer": -0.0864
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.0399,
+              "sign_agreement": 0.5229,
+              "first_order_transfer": 0.8031
+            },
+            "id": {
+              "grad_cosine": 0.1086,
+              "sign_agreement": 0.5583,
+              "first_order_transfer": 0.819
+            },
+            "ood_site": {
+              "grad_cosine": -0.0288,
+              "sign_agreement": 0.4875,
+              "first_order_transfer": 0.7871
+            }
+          }
+        }
+      }
+    },
+    "coupled_glm": {
+      "fit_s": 6.49,
+      "forward_nll": 0.33488,
+      "tasks": {
+        "pendulum": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.0339,
+              "sign_agreement": 0.5229,
+              "first_order_transfer": 0.2451
+            },
+            "id": {
+              "grad_cosine": 0.1883,
+              "sign_agreement": 0.5625,
+              "first_order_transfer": 0.6075
+            },
+            "ood_site": {
+              "grad_cosine": -0.1205,
+              "sign_agreement": 0.4833,
+              "first_order_transfer": -0.1173
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.1306,
+              "sign_agreement": 0.5812,
+              "first_order_transfer": 0.7608
+            },
+            "id": {
+              "grad_cosine": 0.4323,
+              "sign_agreement": 0.6333,
+              "first_order_transfer": 0.892
+            },
+            "ood_site": {
+              "grad_cosine": -0.1712,
+              "sign_agreement": 0.5292,
+              "first_order_transfer": 0.6296
+            }
+          }
+        },
+        "mountain_car": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.2874,
+              "sign_agreement": 0.6042,
+              "first_order_transfer": 0.6352
+            },
+            "id": {
+              "grad_cosine": 0.0235,
+              "sign_agreement": 0.5625,
+              "first_order_transfer": 0.1866
+            },
+            "ood_site": {
+              "grad_cosine": 0.5513,
+              "sign_agreement": 0.6458,
+              "first_order_transfer": 1.0838
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": -0.032,
+              "sign_agreement": 0.4805,
+              "first_order_transfer": 0.9398
+            },
+            "id": {
+              "grad_cosine": -0.1198,
+              "sign_agreement": 0.4667,
+              "first_order_transfer": 1.3952
+            },
+            "ood_site": {
+              "grad_cosine": 0.0558,
+              "sign_agreement": 0.4944,
+              "first_order_transfer": 0.4845
+            }
+          }
+        },
+        "reacher": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.0306,
+              "sign_agreement": 0.5042,
+              "first_order_transfer": 0.3854
+            },
+            "id": {
+              "grad_cosine": 0.0724,
+              "sign_agreement": 0.5125,
+              "first_order_transfer": 0.871
+            },
+            "ood_site": {
+              "grad_cosine": -0.0113,
+              "sign_agreement": 0.4958,
+              "first_order_transfer": -0.1002
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.0396,
+              "sign_agreement": 0.5229,
+              "first_order_transfer": 0.8024
+            },
+            "id": {
+              "grad_cosine": 0.1083,
+              "sign_agreement": 0.5583,
+              "first_order_transfer": 0.8134
+            },
+            "ood_site": {
+              "grad_cosine": -0.0291,
+              "sign_agreement": 0.4875,
+              "first_order_transfer": 0.7914
+            }
+          }
+        }
+      }
+    },
+    "s5": {
+      "fit_s": 19.56,
+      "forward_nll": 0.20689,
+      "tasks": {
+        "pendulum": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.105,
+              "sign_agreement": 0.4833,
+              "first_order_transfer": 0.0272
+            },
+            "id": {
+              "grad_cosine": -0.1058,
+              "sign_agreement": 0.5,
+              "first_order_transfer": 0.0775
+            },
+            "ood_site": {
+              "grad_cosine": -0.1043,
+              "sign_agreement": 0.4667,
+              "first_order_transfer": -0.0231
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": -0.1519,
+              "sign_agreement": 0.4646,
+              "first_order_transfer": -0.3953
+            },
+            "id": {
+              "grad_cosine": -0.1036,
+              "sign_agreement": 0.4708,
+              "first_order_transfer": -0.2678
+            },
+            "ood_site": {
+              "grad_cosine": -0.2001,
+              "sign_agreement": 0.4583,
+              "first_order_transfer": -0.5227
+            }
+          }
+        },
+        "mountain_car": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.1359,
+              "sign_agreement": 0.4354,
+              "first_order_transfer": -0.1714
+            },
+            "id": {
+              "grad_cosine": 0.0226,
+              "sign_agreement": 0.475,
+              "first_order_transfer": -0.2503
+            },
+            "ood_site": {
+              "grad_cosine": -0.2944,
+              "sign_agreement": 0.3958,
+              "first_order_transfer": -0.0925
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": -0.0052,
+              "sign_agreement": 0.5521,
+              "first_order_transfer": 0.3953
+            },
+            "id": {
+              "grad_cosine": 0.0479,
+              "sign_agreement": 0.575,
+              "first_order_transfer": 0.5493
+            },
+            "ood_site": {
+              "grad_cosine": -0.0582,
+              "sign_agreement": 0.5292,
+              "first_order_transfer": 0.2413
+            }
+          }
+        },
+        "reacher": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.1011,
+              "sign_agreement": 0.4583,
+              "first_order_transfer": -0.0581
+            },
+            "id": {
+              "grad_cosine": -0.0657,
+              "sign_agreement": 0.4458,
+              "first_order_transfer": -0.3472
+            },
+            "ood_site": {
+              "grad_cosine": -0.1365,
+              "sign_agreement": 0.4708,
+              "first_order_transfer": 0.231
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": -0.1337,
+              "sign_agreement": 0.4917,
+              "first_order_transfer": -0.26
+            },
+            "id": {
+              "grad_cosine": -0.0647,
+              "sign_agreement": 0.5292,
+              "first_order_transfer": -0.0728
+            },
+            "ood_site": {
+              "grad_cosine": -0.2027,
+              "sign_agreement": 0.4542,
+              "first_order_transfer": -0.4471
+            }
+          }
+        }
+      }
+    },
+    "pets_ensemble": {
+      "fit_s": 19.45,
+      "forward_nll": 0.23106,
+      "tasks": {
+        "pendulum": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.0168,
+              "sign_agreement": 0.4771,
+              "first_order_transfer": -0.2773
+            },
+            "id": {
+              "grad_cosine": 0.0925,
+              "sign_agreement": 0.4708,
+              "first_order_transfer": -0.145
+            },
+            "ood_site": {
+              "grad_cosine": -0.1261,
+              "sign_agreement": 0.4833,
+              "first_order_transfer": -0.4096
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.0969,
+              "sign_agreement": 0.5312,
+              "first_order_transfer": 0.131
+            },
+            "id": {
+              "grad_cosine": 0.2568,
+              "sign_agreement": 0.5333,
+              "first_order_transfer": -0.1944
+            },
+            "ood_site": {
+              "grad_cosine": -0.063,
+              "sign_agreement": 0.5292,
+              "first_order_transfer": 0.4565
+            }
+          }
+        },
+        "mountain_car": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.1295,
+              "sign_agreement": 0.4688,
+              "first_order_transfer": 0.1187
+            },
+            "id": {
+              "grad_cosine": -0.0259,
+              "sign_agreement": 0.4917,
+              "first_order_transfer": 0.157
+            },
+            "ood_site": {
+              "grad_cosine": -0.2332,
+              "sign_agreement": 0.4458,
+              "first_order_transfer": 0.0805
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.0112,
+              "sign_agreement": 0.4986,
+              "first_order_transfer": 0.026
+            },
+            "id": {
+              "grad_cosine": 0.0652,
+              "sign_agreement": 0.5,
+              "first_order_transfer": -0.1956
+            },
+            "ood_site": {
+              "grad_cosine": -0.0427,
+              "sign_agreement": 0.4972,
+              "first_order_transfer": 0.2477
+            }
+          }
+        },
+        "reacher": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.011,
+              "sign_agreement": 0.4771,
+              "first_order_transfer": 0.2502
+            },
+            "id": {
+              "grad_cosine": -0.0013,
+              "sign_agreement": 0.4792,
+              "first_order_transfer": 0.0717
+            },
+            "ood_site": {
+              "grad_cosine": -0.0206,
+              "sign_agreement": 0.475,
+              "first_order_transfer": 0.4287
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": -0.081,
+              "sign_agreement": 0.5292,
+              "first_order_transfer": 0.1755
+            },
+            "id": {
+              "grad_cosine": -0.0341,
+              "sign_agreement": 0.5292,
+              "first_order_transfer": 0.0228
+            },
+            "ood_site": {
+              "grad_cosine": -0.1279,
+              "sign_agreement": 0.5292,
+              "first_order_transfer": 0.3281
+            }
+          }
+        }
+      }
+    },
+    "latent_ode": {
+      "fit_s": 115.49,
+      "forward_nll": 0.23944,
+      "tasks": {
+        "pendulum": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.0616,
+              "sign_agreement": 0.6229,
+              "first_order_transfer": -0.5221
+            },
+            "id": {
+              "grad_cosine": -0.0778,
+              "sign_agreement": 0.5125,
+              "first_order_transfer": -0.1116
+            },
+            "ood_site": {
+              "grad_cosine": 0.201,
+              "sign_agreement": 0.7333,
+              "first_order_transfer": -0.9325
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.0651,
+              "sign_agreement": 0.6,
+              "first_order_transfer": -0.0458
+            },
+            "id": {
+              "grad_cosine": -0.1998,
+              "sign_agreement": 0.4833,
+              "first_order_transfer": -0.4658
+            },
+            "ood_site": {
+              "grad_cosine": 0.3301,
+              "sign_agreement": 0.7167,
+              "first_order_transfer": 0.3742
+            }
+          }
+        },
+        "mountain_car": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.1305,
+              "sign_agreement": 0.3833,
+              "first_order_transfer": 0.4014
+            },
+            "id": {
+              "grad_cosine": -0.0588,
+              "sign_agreement": 0.4125,
+              "first_order_transfer": -0.1603
+            },
+            "ood_site": {
+              "grad_cosine": -0.2021,
+              "sign_agreement": 0.3542,
+              "first_order_transfer": 0.9631
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": -0.0958,
+              "sign_agreement": 0.4639,
+              "first_order_transfer": 0.8818
+            },
+            "id": {
+              "grad_cosine": -0.1445,
+              "sign_agreement": 0.4708,
+              "first_order_transfer": 0.0265
+            },
+            "ood_site": {
+              "grad_cosine": -0.0471,
+              "sign_agreement": 0.4569,
+              "first_order_transfer": 1.7371
+            }
+          }
+        },
+        "reacher": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": 0.0187,
+              "sign_agreement": 0.5333,
+              "first_order_transfer": -0.1651
+            },
+            "id": {
+              "grad_cosine": 0.0146,
+              "sign_agreement": 0.5792,
+              "first_order_transfer": 0.1825
+            },
+            "ood_site": {
+              "grad_cosine": 0.0229,
+              "sign_agreement": 0.4875,
+              "first_order_transfer": -0.5126
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": -0.0513,
+              "sign_agreement": 0.5021,
+              "first_order_transfer": 0.1792
+            },
+            "id": {
+              "grad_cosine": -0.1451,
+              "sign_agreement": 0.5458,
+              "first_order_transfer": 0.073
+            },
+            "ood_site": {
+              "grad_cosine": 0.0424,
+              "sign_agreement": 0.4583,
+              "first_order_transfer": 0.2853
+            }
+          }
+        }
+      }
+    },
+    "stndt": {
+      "fit_s": 73.09,
+      "forward_nll": 0.21332,
+      "tasks": {
+        "pendulum": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.1169,
+              "sign_agreement": 0.4396,
+              "first_order_transfer": -0.3471
+            },
+            "id": {
+              "grad_cosine": -0.0272,
+              "sign_agreement": 0.4625,
+              "first_order_transfer": -0.0841
+            },
+            "ood_site": {
+              "grad_cosine": -0.2066,
+              "sign_agreement": 0.4167,
+              "first_order_transfer": -0.6101
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.132,
+              "sign_agreement": 0.5083,
+              "first_order_transfer": -0.2613
+            },
+            "id": {
+              "grad_cosine": 0.2221,
+              "sign_agreement": 0.5417,
+              "first_order_transfer": 0.0466
+            },
+            "ood_site": {
+              "grad_cosine": 0.0419,
+              "sign_agreement": 0.475,
+              "first_order_transfer": -0.5691
+            }
+          }
+        },
+        "mountain_car": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.1047,
+              "sign_agreement": 0.4167,
+              "first_order_transfer": -0.0508
+            },
+            "id": {
+              "grad_cosine": -0.0026,
+              "sign_agreement": 0.4458,
+              "first_order_transfer": -0.2099
+            },
+            "ood_site": {
+              "grad_cosine": -0.2068,
+              "sign_agreement": 0.3875,
+              "first_order_transfer": 0.1082
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.1898,
+              "sign_agreement": 0.5931,
+              "first_order_transfer": 0.3862
+            },
+            "id": {
+              "grad_cosine": 0.2316,
+              "sign_agreement": 0.6208,
+              "first_order_transfer": 0.5082
+            },
+            "ood_site": {
+              "grad_cosine": 0.148,
+              "sign_agreement": 0.5653,
+              "first_order_transfer": 0.2641
+            }
+          }
+        },
+        "reacher": {
+          "linear_spatial": {
+            "overall": {
+              "grad_cosine": -0.1007,
+              "sign_agreement": 0.475,
+              "first_order_transfer": 0.1022
+            },
+            "id": {
+              "grad_cosine": -0.0425,
+              "sign_agreement": 0.5208,
+              "first_order_transfer": 0.6433
+            },
+            "ood_site": {
+              "grad_cosine": -0.1589,
+              "sign_agreement": 0.4292,
+              "first_order_transfer": -0.4389
+            }
+          },
+          "nonlinear_tanh": {
+            "overall": {
+              "grad_cosine": 0.0148,
+              "sign_agreement": 0.4875,
+              "first_order_transfer": 0.2592
+            },
+            "id": {
+              "grad_cosine": 0.1354,
+              "sign_agreement": 0.5708,
+              "first_order_transfer": 0.3435
+            },
+            "ood_site": {
+              "grad_cosine": -0.1058,
+              "sign_agreement": 0.4042,
+              "first_order_transfer": 0.1748
+            }
+          }
+        }
+      }
+    }
+  }
+}

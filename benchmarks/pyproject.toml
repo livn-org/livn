@@ -8,10 +8,20 @@ authors = [
 ]
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["datasets>=4.1.1", "gymnax>=0.0.9", "systems", "distrax>=0.1.7"]
+dependencies = ["livn[optimization]", "scikit-learn", "zarr>=3"]
 
 [tool.uv.sources]
+livn = { workspace = true }
 systems = { workspace = true }
 
-[tool.setuptools]
-py-modules = []
+[project.optional-dependencies]
+generate = ["systems"]
+dev = ["pytest>=8.3", "pytest-timeout>=2.4"]
+
+[tool.setuptools.package-dir]
+benchmarks = "."
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["benchmarks", "benchmarks.worlds*"]
+exclude = ["benchmarks.tests*", "benchmarks.interface*"]

@@ -1,5 +1,26 @@
 import { defineConfig } from "vitepress";
 
+const optimizationSidebar = [
+    {
+        text: "Optimization",
+        items: [
+            { text: "Overview", link: "/optimization/" },
+            { text: "Metrics", link: "/optimization/metrics" },
+            { text: "Losses", link: "/optimization/losses" },
+            { text: "Fit", link: "/optimization/fit" },
+            { text: "Surrogates", link: "/optimization/surrogates" },
+        ],
+    },
+    {
+        text: "Benchmarks",
+        items: [
+            { text: "Worlds", link: "/benchmarks/" },
+            { text: "Forecasting", link: "/benchmarks/dynamics" },
+            { text: "Control", link: "/benchmarks/gymnasium" },
+        ],
+    },
+];
+
 export default defineConfig({
     title: "livn",
     description: "A testbed for learning to interact with in vitro neural networks",
@@ -94,17 +115,8 @@ export default defineConfig({
                     ],
                 },
             ],
-            "/optimization/": [
-                {
-                    text: "Optimization",
-                    items: [
-                        { text: "Overview", link: "/optimization/" },
-                        { text: "Metrics", link: "/optimization/metrics" },
-                        { text: "Losses", link: "/optimization/losses" },
-                        { text: "Fit", link: "/optimization/fit" },
-                    ],
-                },
-            ],
+            "/optimization/": optimizationSidebar,
+            "/benchmarks/": optimizationSidebar,
             "/examples/": [
                 {
                     text: "Examples",
