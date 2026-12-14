@@ -34,8 +34,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - run: uv sync --group dev --extra optimization
-      - run: uv run ty check src/livn/optimization benchmarks
+      - run: uv sync --package livn --package benchmarks --group dev --extra optimization
+      - run: uv run --no-sync ty check src/livn/optimization benchmarks
 
   fast:
     runs-on: ubuntu-latest
