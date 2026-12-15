@@ -1075,9 +1075,10 @@ class Env(Protocol):
         system = resolve(described, comm=kwargs.get("comm"))
 
         io = kwargs.pop("io", None)
+        model = kwargs.pop("model", None)
         env = cls(
             system,
-            model=_build(document.get("model")),
+            model=_build(document.get("model")) if model is None else model,
             io=_io_on_system(document.get("io"), system) if io is None else io,
             **kwargs,
         )
