@@ -211,12 +211,12 @@ def bin_spikes(
     )
 
 
-def _stimulus_site_xy(recording) -> tuple[np.ndarray | None, bool]:
-    """Extract ``(site_xy, is_electrical)`` from RSF stimulus_channels or Recording.io."""
+def _stimulus_site_xy(recording) -> tuple[np.ndarray | None, str]:
+    """Extract ``(site_xy, modality)`` from RSF stimulus_channels or Recording.io."""
     if hasattr(recording, "stimulus_channels"):
         stim_ch = recording.stimulus_channels()
         if not stim_ch:
-            return None, False
+            return None, "optical"
         xy = np.array(
             [
                 [
@@ -235,17 +235,21 @@ def _stimulus_site_xy(recording) -> tuple[np.ndarray | None, bool]:
             ],
             dtype=np.float64,
         )
-        is_elec = any(c.get("kind") in ("electrical", "electrode") for c in stim_ch)
-        return xy, is_elec
+        if any(c.get("kind") in ("electrical", "electrode") for c in stim_ch):
+            return xy, "electrical"
+        return xy, "optical"
 
     io = getattr(recording, "io", None)
     inp = getattr(io, "inputs", io)
     if inp is not None:
         if hasattr(inp, "spots"):
-            return np.asarray(inp.spots, dtype=np.float64)[:, 1:3], False
+            return np.asarray(inp.spots, dtype=np.float64)[:, 1:3], "optical"
         if hasattr(inp, "electrode_coordinates"):
-            return np.asarray(inp.electrode_coordinates, dtype=np.float64)[:, 1:3], True
-    return None, False
+            return (
+                np.asarray(inp.electrode_coordinates, dtype=np.float64)[:, 1:3],
+                "electrical",
+            )
+    return None, "optical"
 
 
 def spatial_project(
@@ -287,11 +291,13 @@ def bin_inputs(
     block_duration: float = 10_000.0,
     irradiance_scale: float = 15.0,
     current_scale_uA: float = 25.0,
+    somatic_scale: float = 1.0,
+    modality: str | None = None,
 ) -> np.ndarray:
     """Bin delivered stimulus in bounded blocks via :func:`map_blocks`.
 
     When ``spatial=False`` (default), returns ``(n_bins, n_channels)`` in
-    physical units (mean per bin for optical, peak ``|I|`` for charge-balanced
+    physical units (mean per bin for optical/somatic, peak ``|I|`` for charge-balanced
     electrical pulses). When ``spatial=True``, projects active channels onto
     normalised spatial coordinates ``(n_bins, 3)`` ``(x_norm, y_norm, amp_norm)``.
     """
@@ -305,7 +311,10 @@ def bin_inputs(
             f"duration {t_end - start} ms too short for bin_size={bin_size} ms"
         )
 
-    spot_xy, is_elec = _stimulus_site_xy(recording)
+    spot_xy, detected_modality = _stimulus_site_xy(recording)
+    resolved_modality = detected_modality if modality is None else str(modality).lower()
+    if resolved_modality == "somatic_current":
+        resolved_modality = "somatic"
     if spot_xy is None:
         return np.zeros((n_bins, 3 if spatial else 0), dtype=np.float32)
 
@@ -315,7 +324,11 @@ def bin_inputs(
     if spatial:
         if bounds is None:
             bounds = group_sources(recording, (1, 1), segment=segment).bounds
-        scale = current_scale_uA if is_elec else irradiance_scale
+        scale = (
+            current_scale_uA
+            if resolved_modality == "electrical"
+            else (somatic_scale if resolved_modality == "somatic" else irradiance_scale)
+        )
 
     frames_per_bin = max(1, round(bin_size * fs / 1000.0))
     exact_stop = start + n_bins * bin_size
@@ -331,7 +344,7 @@ def bin_inputs(
             if has_physical
             else recording.inputs(segment, f_start, read_len)
         )
-        if is_elec:
+        if resolved_modality == "electrical":
             binned = np.abs(raw).reshape(n_b, frames_per_bin, -1).max(axis=1)
         else:
             binned = raw.reshape(n_b, frames_per_bin, -1).mean(axis=1)

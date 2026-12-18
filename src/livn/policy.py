@@ -559,20 +559,30 @@ def _render_events(
         first = round(rel / dt)
         pulse_steps = max(1, round(width / dt))
         last = first + pulse_steps
+        wave_start = 0
+        if first < 0:
+            if strict:
+                raise ValueError(
+                    f"a pulse at {onset:g} ms does not fit in a {stop - start:g} ms run"
+                )
+            wave_start = -first
+            first = 0
         if last > n_steps:
             if strict:
                 raise ValueError(
                     f"a pulse at {onset:g} ms does not fit in a {stop - start:g} ms run"
                 )
             last = n_steps
-            if first >= last:
-                continue
+        if first >= last:
+            continue
         ch_arr = _np.asarray(channels, dtype=_np.int64)
         amps = _np.broadcast_to(_np.asarray(amplitude, dtype=_np.float64), ch_arr.shape)
         for ch, amp in zip(ch_arr, amps, strict=False):
             if amp == 0.0:
                 continue
-            wave = waveform.render(pulse_steps, float(amp), dt=dt)[: last - first]
+            wave = waveform.render(pulse_steps, float(amp), dt=dt)[
+                wave_start : wave_start + (last - first)
+            ]
             if _USES_JAX:
                 inputs = inputs.at[slice(first, last), int(ch)].set(wave)
             else:
