@@ -212,22 +212,32 @@ class S5(eqx.Module):
 
         return jax.vmap(trajectory)(jax.random.split(key, n_samples))
 
-    def score(self, history, actions, observations):
+    def _observed_distributions(self, history, actions, observations):
         def advance(state, pair):
             action, observation = pair
             (recurrent, _), distribution = self.step(state, action)
             return (
                 recurrent,
                 jnp.asarray(observation, dtype=distribution.mean.dtype),
-            ), jnp.sum(
-                poisson_log_prob(distribution.mean, observation)
-                if self.observation_kind == "count"
-                else normal_log_prob(
-                    distribution.mean, distribution.variance, observation
-                )
-            )
+            ), distribution
 
-        _, values = jax.lax.scan(advance, self.encode(history), (actions, observations))
+        _, distributions = jax.lax.scan(
+            advance, self.encode(history), (actions, observations)
+        )
+        return distributions
+
+    def conditional_means(self, history, actions, observations):
+        return self._observed_distributions(history, actions, observations).mean
+
+    def score(self, history, actions, observations):
+        distributions = self._observed_distributions(history, actions, observations)
+        values = (
+            poisson_log_prob(distributions.mean, observations)
+            if self.observation_kind == "count"
+            else normal_log_prob(
+                distributions.mean, distributions.variance, observations
+            )
+        )
         return jnp.sum(values)
 
     @classmethod

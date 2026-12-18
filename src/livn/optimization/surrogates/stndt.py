@@ -1638,21 +1638,28 @@ class CausalSTNDT(eqx.Module):
 
         return jax.vmap(trajectory)(jax.random.split(key, n_samples))
 
-    def score(self, history, actions, observations):
+    def _observed_distributions(self, history, actions, observations):
         def step(state, inputs):
             action, observation = inputs
             distribution = self.next_distribution(state, action)
-            density = jnp.sum(
-                poisson_log_prob(distribution.mean, observation)
-                if self.observation_kind == "count"
-                else normal_log_prob(
-                    distribution.mean, distribution.variance, observation
-                )
-            )
-            return self.advance(state, action, observation), density
+            return self.advance(state, action, observation), distribution
 
-        _, densities = jax.lax.scan(
+        _, distributions = jax.lax.scan(
             step, self.initial_state(history), (actions, observations)
+        )
+        return distributions
+
+    def conditional_means(self, history, actions, observations):
+        return self._observed_distributions(history, actions, observations).mean
+
+    def score(self, history, actions, observations):
+        distributions = self._observed_distributions(history, actions, observations)
+        densities = (
+            poisson_log_prob(distributions.mean, observations)
+            if self.observation_kind == "count"
+            else normal_log_prob(
+                distributions.mean, distributions.variance, observations
+            )
         )
         return densities.sum()
 
