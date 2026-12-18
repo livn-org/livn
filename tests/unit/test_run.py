@@ -583,7 +583,10 @@ def test_events_and_series_degrade():
     )
     dropped = series.degrade(channel_drop=0.5, rng=0)
     assert dropped.values.shape == (4, 20)
-    np.testing.assert_array_equal(dropped.ids, [0, 2, 4, 6])
+    assert len(np.unique(dropped.ids)) == 4
+    np.testing.assert_array_equal(
+        dropped.ids, series.degrade(channel_drop=0.5, rng=0).ids
+    )
 
     both = series.degrade(channel_drop=0.5, spike_thin=0.5, rng=0)
     assert both.values.shape == (4, 20)

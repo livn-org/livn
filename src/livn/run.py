@@ -487,10 +487,18 @@ class Series:
 
         if channel_drop > 0.0:
             n_ch = values.shape[0]
-            if abs(channel_drop - 0.5) < 1e-9:
-                keep_idx = numpy.arange(0, n_ch, 2)
+            n_keep = max(1, round(n_ch * (1.0 - channel_drop)))
+            if rng is None or isinstance(rng, (int, numpy.integer)):
+                from livn.utils import P
+
+                keys = (
+                    ids
+                    if ids is not None and numpy.issubdtype(ids.dtype, numpy.integer)
+                    else numpy.arange(n_ch, dtype=numpy.int64)
+                )
+                scores = P.stable_uniform(keys, seed=0 if rng is None else int(rng))
+                keep_idx = numpy.sort(numpy.argsort(scores)[:n_keep])
             else:
-                n_keep = max(1, round(n_ch * (1.0 - channel_drop)))
                 keep_idx = numpy.sort(gen.choice(n_ch, size=n_keep, replace=False))
             values = values[keep_idx].copy()
             if ids is not None:
