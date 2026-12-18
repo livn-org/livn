@@ -52,3 +52,56 @@ def test_the_selected_backend_answers_for_itself():
 
     for capability in Capability:
         assert backend_supports(capability.value) == (capability in Env.capabilities)
+
+
+def test_capability_spec_target_filtering_and_validation():
+    assert Capability.spec("simulation", Capability.NOISE) == frozenset(
+        {Capability.SIMULATION, Capability.NOISE}
+    )
+    mode = {"current": "cpu"}
+
+    class _Backend:
+        capabilities = Capability.spec(
+            "simulation",
+            "threads:cpu",
+            "snapshot:cpu|hybrid",
+            target=lambda: mode["current"],
+        )
+
+    assert supports(_Backend, "simulation", "threads", "snapshot")
+    assert supports(_Backend(), "simulation", "threads", "snapshot")
+    mode["current"] = "hybrid"
+    assert supports(_Backend, "simulation", "snapshot")
+    assert not supports(_Backend, "threads")
+    mode["current"] = "gpu"
+    assert supports(_Backend, "simulation")
+    assert not supports(_Backend, "snapshot")
+
+    with pytest.raises(ValueError, match="not a valid Capability"):
+        Capability.spec("snapshott:cpu", target=lambda: "cpu")
+    with pytest.raises(ValueError, match="target"):
+        Capability.spec("snapshot:cpu")
+
+
+def test_native_openacc_mode_omits_snapshot_and_threads(monkeypatch):
+    native_env = pytest.importorskip("livn.backend.native.env")
+
+    monkeypatch.delenv("LIVN_NATIVE_GPU", raising=False)
+    assert supports(native_env.Env, Capability.SNAPSHOT, Capability.THREADS)
+
+    monkeypatch.setenv("LIVN_NATIVE_GPU", "managed")
+    assert not supports(native_env.Env, Capability.SNAPSHOT)
+    assert not supports(native_env.Env, Capability.THREADS)
+    assert supports(native_env.Env, Capability.SIMULATION)
+
+
+def test_neuron_coreneuron_mode_omits_snapshot_and_per_gid_voltage(monkeypatch):
+    neuron_backend = pytest.importorskip("livn.backend.neuron")
+
+    monkeypatch.delenv("LIVN_CORENEURON", raising=False)
+    assert supports(neuron_backend.Env, Capability.SNAPSHOT, Capability.PER_GID_VOLTAGE)
+
+    monkeypatch.setenv("LIVN_CORENEURON", "1")
+    assert not supports(neuron_backend.Env, Capability.SNAPSHOT)
+    assert not supports(neuron_backend.Env, Capability.PER_GID_VOLTAGE)
+    assert supports(neuron_backend.Env, Capability.SIMULATION)

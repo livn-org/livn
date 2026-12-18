@@ -18,6 +18,7 @@ from livn.backend._primitives import (
     scaled_noise,
 )
 from livn.backend.native import _lib as L
+from livn.backend.native import build as native_build
 from livn.backend.native.cells import TEMPLATES, NativeCell, build_cell
 from livn.backend.native.synapses import SynapseBuilder
 from livn.cells import CellRegistry
@@ -224,17 +225,16 @@ class _ModeState:
 
 
 class Env(EnvProtocol):
-    capabilities = frozenset(
-        {
-            Capability.SIMULATION,
-            Capability.NOISE,
-            Capability.REPLAYABLE_NOISE,
-            Capability.PLASTICITY,
-            Capability.PER_GID_VOLTAGE,
-            Capability.EXTRACELLULAR_STIMULUS,
-            Capability.THREADS,
-            Capability.SNAPSHOT,
-        }
+    capabilities = Capability.spec(
+        Capability.SIMULATION,
+        Capability.NOISE,
+        Capability.REPLAYABLE_NOISE,
+        Capability.PLASTICITY,
+        Capability.PER_GID_VOLTAGE,
+        Capability.EXTRACELLULAR_STIMULUS,
+        "threads:cpu",
+        "snapshot:cpu",
+        target=lambda: "gpu" if native_build.gpu_mode() is not None else "cpu",
     )
 
     def set_threads(self, n: int | str) -> Self:

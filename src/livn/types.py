@@ -4,7 +4,7 @@ import contextlib
 import hashlib
 import os
 import pickle
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import StrEnum
 from typing import (
     TYPE_CHECKING,
@@ -322,6 +322,59 @@ class Capability(StrEnum):
 
     SNAPSHOT = "snapshot"
     """``save_state()``/``restore_state()`` fork a run at any point in time."""
+
+    @classmethod
+    def spec(
+        cls,
+        *items: Capability | str,
+        target: Callable[[], str] | None = None,
+    ) -> frozenset[Capability] | _CapabilitySpec:
+        """Build a capability set, optionally gated by ``"capability:target"`` qualifiers.
+
+        Unqualified entries apply everywhere. Qualified entries like
+        ``"snapshot:cpu"`` (or ``"snapshot:cpu|gpu"``) apply only when
+        ``target()`` matches one of the named targets.
+        """
+        entries: list[tuple[Capability, frozenset[str] | None]] = []
+        has_scoped = False
+        for item in items:
+            if isinstance(item, str) and ":" in item:
+                name, raw_scopes = item.split(":", 1)
+                scopes = frozenset(
+                    s.strip() for s in raw_scopes.split("|") if s.strip()
+                )
+                if not scopes:
+                    raise ValueError(f"Empty target qualifier in {item!r}")
+                entries.append((cls(name), scopes))
+                has_scoped = True
+            else:
+                entries.append((cls(item), None))
+        if not has_scoped:
+            return frozenset(cap for cap, _ in entries)
+        if target is None:
+            raise ValueError(
+                "Capability.spec() with ':target' qualifiers requires a `target` callable"
+            )
+        return _CapabilitySpec(tuple(entries), target)
+
+
+class _CapabilitySpec:
+    """Descriptor returned by :meth:`Capability.spec` for target-scoped capabilities."""
+
+    def __init__(
+        self,
+        entries: tuple[tuple[Capability, frozenset[str] | None], ...],
+        target: Callable[[], str],
+    ):
+        self._entries = entries
+        self._target = target
+
+    def __get__(self, instance: Any, owner: Any = None) -> frozenset[Capability]:
+        del instance, owner
+        active = self._target()
+        return frozenset(
+            cap for cap, scopes in self._entries if scopes is None or active in scopes
+        )
 
 
 class Snapshot:

@@ -260,17 +260,16 @@ def _parallel_context():
 
 
 class Env(EnvProtocol):
-    capabilities = frozenset(
-        {
-            Capability.SIMULATION,
-            Capability.MPI,
-            Capability.PER_GID_VOLTAGE,
-            Capability.NOISE,
-            Capability.REPLAYABLE_NOISE,
-            Capability.PLASTICITY,
-            Capability.EXTRACELLULAR_STIMULUS,
-            Capability.SNAPSHOT,
-        }
+    capabilities = Capability.spec(
+        Capability.SIMULATION,
+        Capability.MPI,
+        Capability.NOISE,
+        Capability.REPLAYABLE_NOISE,
+        Capability.PLASTICITY,
+        Capability.EXTRACELLULAR_STIMULUS,
+        "per_gid_voltage:cpu",
+        "snapshot:cpu",
+        target=lambda: "coreneuron" if mechanisms.coreneuron_requested() else "cpu",
     )
 
     @classmethod
