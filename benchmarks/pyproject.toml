@@ -23,5 +23,5 @@ benchmarks = "."
 
 [tool.setuptools.packages.find]
 where = [".."]
-include = ["benchmarks", "benchmarks.worlds*"]
+include = ["benchmarks", "benchmarks.evaluation*", "benchmarks.worlds*"]
 exclude = ["benchmarks.tests*", "benchmarks.interface*"]

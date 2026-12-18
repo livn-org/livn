@@ -3,9 +3,13 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+
+from benchmarks.evaluation import SensitivityResult, score_predictions
 
 
 def random_directions(size: int, count: int, seed: int) -> np.ndarray:
@@ -129,6 +133,214 @@ def score_jacobians(
                             }
                         )
     return rows
+
+
+def stream_subset_sensitivity(
+    studies: Mapping[str, Mapping[str, Any]],
+    *,
+    subset_ids: Sequence[int],
+    full_ids: Sequence[int] | None = None,
+    reference_key: str = "quiet",
+    world_filter: Callable[[str, Mapping[str, Any]], bool] | None = None,
+) -> SensitivityResult:
+    """Compare a replicate-ID subset against the full set on saved Worlds studies."""
+    subset = [int(i) for i in subset_ids]
+    if not subset or len(set(subset)) != len(subset):
+        raise ValueError(
+            f"subset_ids must be a non-empty list of distinct ints, got {subset!r}"
+        )
+    full_list = [int(i) for i in full_ids] if full_ids is not None else None
+    if full_list is not None:
+        if len(set(full_list)) != len(full_list):
+            raise ValueError(f"Duplicate IDs in full_ids: {full_list!r}")
+        if not set(subset).issubset(set(full_list)):
+            raise ValueError(
+                f"subset_ids {subset!r} is not a subset of full_ids {full_list!r}"
+            )
+
+    selected_worlds = [
+        (wid, st)
+        for wid, st in sorted(studies.items())
+        if world_filter is None or world_filter(wid, st)
+    ]
+    if not selected_worlds:
+        return SensitivityResult(
+            name="stream_subset_sensitivity",
+            available=False,
+            changed={"subset_ids": subset},
+            fixed={"checkpoints": "fixed", "fits": "fixed", "rollouts": "fixed"},
+            reason="No worlds matched world_filter",
+        )
+
+    for wid, st in selected_worlds:
+        if "gt_stream_totals" not in st:
+            return SensitivityResult(
+                name="stream_subset_sensitivity",
+                available=False,
+                changed={"subset_ids": subset},
+                fixed={"checkpoints": "fixed", "fits": "fixed", "rollouts": "fixed"},
+                reason=f"World {wid!r} does not contain saved gt_stream_totals",
+            )
+        for mname, mres in st.get("models", {}).items():
+            if "rollout_totals" not in mres:
+                return SensitivityResult(
+                    name="stream_subset_sensitivity",
+                    available=False,
+                    changed={"subset_ids": subset},
+                    fixed={
+                        "checkpoints": "fixed",
+                        "fits": "fixed",
+                        "rollouts": "fixed",
+                    },
+                    reason=f"World {wid!r} model {mname!r} does not contain saved rollout_totals",
+                )
+
+    per_model_signed: dict[str, list[float]] = {}
+    per_model_base: dict[str, list[float]] = {}
+    per_model_var: dict[str, list[float]] = {}
+    per_world: dict[str, dict[str, Any]] = {}
+    n_worlds_evaluable = 0
+    n_winner_changes = 0
+
+    for wid, st in selected_worlds:
+        raw_gt = st["gt_stream_totals"]
+        full_gt: dict[float, dict[str, dict[int, float]]] = {}
+        sub_gt: dict[float, dict[str, dict[int, float]]] = {}
+        for ckpt_s, branches in raw_gt.items():
+            ckpt = float(ckpt_s)
+            full_gt[ckpt] = {}
+            sub_gt[ckpt] = {}
+            for bname, smap in branches.items():
+                int_map = {int(k): float(v) for k, v in smap.items()}
+                if full_list is not None:
+                    full_gt[ckpt][bname] = {
+                        k: int_map[k] for k in full_list if k in int_map
+                    }
+                else:
+                    full_gt[ckpt][bname] = int_map
+                sub_gt[ckpt][bname] = {k: int_map[k] for k in subset if k in int_map}
+
+        w_base: dict[str, float] = {}
+        w_var: dict[str, float] = {}
+        for mname, mres in st["models"].items():
+            if mres.get("diverged"):
+                continue
+            is_null = mname == "null"
+            pred_by_u = {
+                float(ckpt_s): {
+                    bname: float(np.mean(vals)) for bname, vals in branches.items()
+                }
+                for ckpt_s, branches in mres["rollout_totals"].items()
+            }
+            s_full = score_predictions(
+                full_gt,
+                pred_by_u,
+                reference_key=reference_key,
+                analytic_zero=is_null,
+                expected_ids=full_list,
+            )
+            s_sub = score_predictions(
+                sub_gt,
+                pred_by_u,
+                reference_key=reference_key,
+                analytic_zero=is_null,
+                expected_ids=subset,
+            )
+            mae_f = s_full["mean_contrast_mae"]
+            mae_s = s_sub["mean_contrast_mae"]
+            per_model_base.setdefault(mname, []).append(mae_f)
+            per_model_var.setdefault(mname, []).append(mae_s)
+            per_model_signed.setdefault(mname, []).append(mae_s - mae_f)
+            if not is_null:
+                w_base[mname] = mae_f
+                w_var[mname] = mae_s
+
+        if w_base and w_var:
+            n_worlds_evaluable += 1
+            b_win = min(w_base, key=lambda k: (w_base[k], k))
+            v_win = min(w_var, key=lambda k: (w_var[k], k))
+            changed_w = b_win != v_win
+            if changed_w:
+                n_winner_changes += 1
+            per_world[wid] = {
+                "evaluable": True,
+                "baseline_winner": b_win,
+                "variant_winner": v_win,
+                "winner_changed": changed_w,
+            }
+        else:
+            per_world[wid] = {
+                "evaluable": False,
+                "baseline_winner": None,
+                "variant_winner": None,
+                "winner_changed": None,
+            }
+
+    baseline_med = {m: float(np.median(v)) for m, v in per_model_base.items()}
+    variant_med = {m: float(np.median(v)) for m, v in per_model_var.items()}
+    median_signed_delta = {m: float(np.median(v)) for m, v in per_model_signed.items()}
+    median_abs_delta = {
+        m: float(np.median(np.abs(v))) for m, v in per_model_signed.items()
+    }
+    return SensitivityResult(
+        name="stream_subset_sensitivity",
+        available=True,
+        changed={
+            "subset_ids": subset,
+            "full_ids": full_list if full_list is not None else "all",
+        },
+        fixed={"checkpoints": "fixed", "fits": "fixed", "rollouts": "fixed"},
+        baseline=baseline_med,
+        variant=variant_med,
+        paired_deltas=median_signed_delta,
+        n_eligible_baseline=n_worlds_evaluable,
+        n_eligible_variant=n_worlds_evaluable,
+        n_paired=n_worlds_evaluable,
+        winner_changed=(n_winner_changes > 0) if n_worlds_evaluable > 0 else None,
+        reason=(
+            f"{n_winner_changes}/{n_worlds_evaluable} evaluable worlds changed winning model"
+        ),
+        details={
+            "n_worlds_selected": len(selected_worlds),
+            "n_worlds_evaluable": n_worlds_evaluable,
+            "n_winner_changes": n_winner_changes,
+            "median_abs_delta": median_abs_delta,
+            "per_world": per_world,
+        },
+    )
+
+
+def target_scale_comparison(
+    studies_by_condition: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    *,
+    reference_condition: str = "none",
+) -> dict[str, Any]:
+    """Report target contrast scale changes across observation conditions."""
+    if reference_condition not in studies_by_condition:
+        raise ValueError(f"Missing reference condition {reference_condition!r}")
+    ref_studies = studies_by_condition[reference_condition]
+
+    def _null_mae(study: Mapping[str, Any]) -> float:
+        contrasts = study["models"]["null"]["contrasts"]
+        return float(np.mean([float(v["abs_err"]) for v in contrasts.values()]))
+
+    ref_scales = {w: _null_mae(st) for w, st in ref_studies.items()}
+    summary: dict[str, Any] = {}
+    for cond, st_map in studies_by_condition.items():
+        ratios = []
+        scales = []
+        for w, st in sorted(st_map.items()):
+            sc = _null_mae(st)
+            scales.append(sc)
+            if w in ref_scales and ref_scales[w] > 1e-12:
+                ratios.append(sc / ref_scales[w])
+        summary[cond] = {
+            "n_worlds": len(scales),
+            "n_worlds_with_ratio": len(ratios),
+            "median_target_scale": float(np.median(scales)) if scales else None,
+            "median_ratio_to_reference": (float(np.median(ratios)) if ratios else None),
+        }
+    return summary
 
 
 def main():

@@ -94,3 +94,7 @@ report = world.evaluate(
     degradation="none",
 )
 ```
+
+## Reusable Evaluation (`benchmarks.evaluation`)
+
+All public comparison, uncertainty, diagnostic, and sensitivity procedures are imported directly from `benchmarks.evaluation` (operating on arrays, replicate mappings, or outcome rows) so they can be easily reused.

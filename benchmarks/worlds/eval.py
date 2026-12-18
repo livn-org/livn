@@ -15,6 +15,12 @@ import numpy as np
 from sklearn.linear_model import Ridge
 
 import livn.data
+from benchmarks.evaluation import (
+    MatchResult,
+    RolloutBootstrapResult,
+    score_predictions,
+)
+from benchmarks.evaluation import decision_metrics as _eval_decision_metrics
 from benchmarks.worlds.models import (
     ForecastBatch,
     History,
@@ -26,62 +32,11 @@ from livn.optimization import surrogates
 
 
 def decision_metrics(contrasts: dict[str, dict[str, float]]) -> dict[str, float]:
-    names = ["quiet", *sorted(contrasts)]
-    gt = np.array(
-        [0.0, *[float(contrasts[k]["gt_contrast"]) for k in names[1:]]],
-        dtype=np.float64,
-    )
-    pred = np.array(
-        [0.0, *[float(contrasts[k]["pred_contrast"]) for k in names[1:]]],
-        dtype=np.float64,
-    )
-    gt_min = float(np.min(gt))
-    gt_max = float(np.max(gt))
-    span = gt_max - gt_min
-    if span <= 1e-6 or len(gt) < 2:
-        return {"decision_regret": 0.0, "ranking_tau": 0.0, "top1_acc": 1.0}
-
-    regrets: list[float] = []
-
-    # target-matching selection (25%, 50%, 75%, 100%)
-    for frac in (0.25, 0.50, 0.75, 1.00):
-        target = gt_min + frac * span
-        chosen = int(np.argmin(np.abs(pred - target)))
-        errs = np.abs(gt - target)
-        err_min = float(np.min(errs))
-        err_max = float(np.max(errs))
-        denom = err_max - err_min
-        if denom > 1e-6:
-            regrets.append(float((errs[chosen] - err_min) / denom))
-
-    # kendall's tau
-    concordant = 0
-    discordant = 0
-    pairs = 0
-    for i in range(len(gt)):
-        for j in range(i + 1, len(gt)):
-            dg = gt[i] - gt[j]
-            dp = pred[i] - pred[j]
-            if abs(dg) <= 1e-9:
-                continue
-            pairs += 1
-            if abs(dp) <= 1e-9:
-                continue
-            if dg * dp > 0:
-                concordant += 1
-            else:
-                discordant += 1
-    tau = float((concordant - discordant) / pairs) if pairs > 0 else 0.0
-    all_tied = float(np.max(pred) - np.min(pred)) <= 1e-9
-    top1 = (
-        0.0
-        if all_tied
-        else (1.0 if int(np.argmax(pred)) == int(np.argmax(gt)) else 0.0)
-    )
+    res = _eval_decision_metrics(contrasts, objective="target_matching")
     return {
-        "decision_regret": round(float(np.mean(regrets)), 4),
-        "ranking_tau": round(tau, 4),
-        "top1_acc": top1,
+        "decision_regret": round(float(res["decision_regret"]), 4),
+        "ranking_tau": round(float(res["ranking_tau"]), 4),
+        "top1_acc": round(float(res["top1_acc"]), 4),
     }
 
 
@@ -234,107 +189,16 @@ def _match_streams(
     t_snap: float,
     bname: str,
 ) -> tuple[list[int], list[float]]:
-    b_keys = set(b_streams)
-    q_keys = set(q_streams)
-    if not b_keys or not q_keys or b_keys != q_keys:
-        missing = sorted(q_keys - b_keys)
-        extra = sorted(b_keys - q_keys)
+    try:
+        matched = MatchResult.from_replicates(b_streams, q_streams, mode="paired")
+    except ValueError as exc:
         raise ValueError(
-            f"Unmatched simulator stream IDs at t={t_snap:g} for branch {bname!r}: "
-            f"missing={missing}, extra={extra}"
-        )
-    common = sorted(b_keys)
-    return common, [float(b_streams[r]) - float(q_streams[r]) for r in common]
-
-
-def score_checkpoint_contrasts(
-    gt_by_ckpt: Mapping[float, Mapping[str, Mapping[int, float]]],
-    pred_by_ckpt: Mapping[float, Mapping[str, float]],
-    roles: Mapping[str, str],
-    *,
-    is_null: bool = False,
-) -> dict[str, Any]:
-    """Score counterfactual contrasts per checkpoint before averaging across checkpoints.
-
-    Pairs simulator replicates strictly by stream ID within each checkpoint so the
-    score is invariant to stream ordering, rejects unmatched streams, and cannot
-    cancel opposite-sign errors across checkpoints.
-    """
-    snap_times = sorted(gt_by_ckpt)
-    active_names = [b for b in gt_by_ckpt[snap_times[0]] if b != "quiet"]
-
-    gt_per_ckpt: dict[float, dict[str, dict[str, Any]]] = {}
-    per_checkpoint: dict[str, dict[str, Any]] = {}
-    dec_per_ckpt: list[dict[str, float]] = []
-
-    for t_snap in snap_times:
-        q_streams = gt_by_ckpt[t_snap]["quiet"]
-        gt_per_ckpt[t_snap] = {}
-        ckpt_contrasts: dict[str, dict[str, Any]] = {}
-        pred_q = float(pred_by_ckpt[t_snap]["quiet"])
-
-        for bname in active_names:
-            b_streams = gt_by_ckpt[t_snap][bname]
-            common, diffs = _match_streams(
-                b_streams, q_streams, t_snap=t_snap, bname=bname
-            )
-            gt_c = float(np.mean(diffs))
-            gt_se = (
-                float(np.std(diffs, ddof=1) / np.sqrt(len(diffs)))
-                if len(diffs) > 1
-                else None
-            )
-            gt_per_ckpt[t_snap][bname] = {
-                "gt_contrast": gt_c,
-                "gt_se": gt_se,
-                "n_streams": len(common),
-                "stream_ids": common,
-                "paired_diffs": [float(d) for d in diffs],
-            }
-            pred_c = 0.0 if is_null else float(pred_by_ckpt[t_snap][bname]) - pred_q
-            ckpt_contrasts[bname] = {
-                "role": roles[bname],
-                "pred_contrast": pred_c,
-                "gt_contrast": gt_c,
-                "abs_err": abs(pred_c - gt_c),
-            }
-
-        dec_k = decision_metrics(ckpt_contrasts)
-        dec_per_ckpt.append(dec_k)
-        per_checkpoint[f"{t_snap:g}"] = {
-            **ckpt_contrasts,
-            "_decision": dec_k,
-        }
-
-    contrast_errors: dict[str, dict[str, Any]] = {}
-    for bname in active_names:
-        pred_cs = [per_checkpoint[f"{t:g}"][bname]["pred_contrast"] for t in snap_times]
-        gt_cs = [per_checkpoint[f"{t:g}"][bname]["gt_contrast"] for t in snap_times]
-        abs_errs = [per_checkpoint[f"{t:g}"][bname]["abs_err"] for t in snap_times]
-        mean_pred_c = float(np.mean(pred_cs))
-        mean_gt_c = float(np.mean(gt_cs))
-        contrast_errors[bname] = {
-            "role": roles[bname],
-            "pred_contrast": mean_pred_c,
-            "gt_contrast": mean_gt_c,
-            "abs_err": float(np.mean(abs_errs)),
-            "pooled_abs_err": abs(mean_pred_c - mean_gt_c),
-        }
-
-    mean_mae = float(np.mean([v["abs_err"] for v in contrast_errors.values()]))
-    pooled_mae = float(np.mean([v["pooled_abs_err"] for v in contrast_errors.values()]))
-    dec_avg = {
-        k: round(float(np.mean([d[k] for d in dec_per_ckpt])), 4)
-        for k in ("decision_regret", "ranking_tau", "top1_acc")
-    }
-    return {
-        "gt_per_ckpt": gt_per_ckpt,
-        "per_checkpoint": per_checkpoint,
-        "contrasts": contrast_errors,
-        "mean_contrast_mae": mean_mae,
-        "pooled_contrast_mae": pooled_mae,
-        "decision_metrics": dec_avg,
-    }
+            f"Unmatched simulator stream IDs at t={t_snap:g} for branch {bname!r}: {exc}"
+        ) from exc
+    return (
+        [int(r) for r in matched.matched_ids],
+        [float(d) for d in (matched.treatment_values - matched.reference_values)],
+    )
 
 
 def _model_seed(name: str) -> int:
@@ -663,57 +527,124 @@ def evaluate_world(
             }
             for t_snap in snap_times
         }
-        scored = score_checkpoint_contrasts(
-            gt_by_ckpt, pred_by_ckpt, roles_by_name, is_null=is_null
-        )
-        contrast_errors = scored["contrasts"]
-        per_checkpoint = scored["per_checkpoint"]
-        mean_mae = scored["mean_contrast_mae"]
-        pooled_mae = scored["pooled_contrast_mae"]
-        dec_metrics = scored["decision_metrics"]
 
-        if is_null:
-            ci_lo, ci_hi = mean_mae, mean_mae
-        else:
-            boot_rng = np.random.default_rng(seed + model_seed + 13)
-            boot_maes = []
-            for _ in range(200):
-                # Reuse one resampled quiet mean per checkpoint across all active contrasts
-                q_boot = {
-                    t_snap: float(
-                        per_snap_pred[t_snap]["quiet"][
-                            boot_rng.integers(0, n_samples, size=n_samples)
-                        ].mean()
-                    )
-                    for t_snap in snap_times
+        has_nonfinite_rollout = any(
+            not np.all(np.isfinite(per_snap_pred[t][b]))
+            for t in snap_times
+            for b in branch_names
+        )
+        has_overflow_rollout = any(
+            np.all(np.isfinite(per_snap_pred[t][b]))
+            and float(np.max(np.abs(per_snap_pred[t][b]))) > 1e6
+            for t in snap_times
+            for b in branch_names
+        )
+
+        # Format snapshot keys at the export boundary and reject collisions
+        snap_key_map: dict[float, str] = {}
+        for t_snap in snap_times:
+            sk = f"{t_snap:g}"
+            if sk in snap_key_map.values():
+                raise ValueError(
+                    f"Formatted snapshot key collision for {t_snap!r} -> {sk!r}"
+                )
+            snap_key_map[t_snap] = sk
+
+        if has_nonfinite_rollout:
+            diverged = True
+            contrast_errors = {
+                bname: {
+                    "role": roles_by_name[bname],
+                    "pred_contrast": None,
+                    "gt_contrast": gt_contrasts[bname],
+                    "abs_err": None,
+                    "pooled_abs_err": None,
                 }
-                errs = []
-                for bname in gt_contrasts:
-                    ckpt_errs = []
-                    for t_snap in snap_times:
-                        bi = boot_rng.integers(0, n_samples, size=n_samples)
-                        pred_c_k = (
-                            float(per_snap_pred[t_snap][bname][bi].mean())
-                            - q_boot[t_snap]
-                        )
-                        gt_c_k = float(
-                            gt_per_ckpt_summary[f"{t_snap:g}"][bname]["gt_contrast"]
-                        )
-                        ckpt_errs.append(abs(pred_c_k - gt_c_k))
-                    errs.append(float(np.mean(ckpt_errs)))
-                boot_maes.append(float(np.mean(errs)))
-            ci_lo, ci_hi = np.percentile(boot_maes, [2.5, 97.5])
-
-        diverged = bool(
-            not np.isfinite(mean_mae)
-            or mean_mae > 1e6
-            or any(
-                not np.all(np.isfinite(per_snap_pred[t][b]))
-                or float(np.max(np.abs(per_snap_pred[t][b]))) > 1e6
-                for t in snap_times
-                for b in branch_names
+                for bname in gt_contrasts
+            }
+            per_checkpoint = {
+                snap_key_map[t_snap]: {
+                    **{
+                        bname: {
+                            "role": roles_by_name[bname],
+                            "pred_contrast": None,
+                            "gt_contrast": gt_per_ckpt_summary[snap_key_map[t_snap]][
+                                bname
+                            ]["gt_contrast"],
+                            "abs_err": None,
+                        }
+                        for bname in gt_contrasts
+                    },
+                    "_decision": {
+                        "decision_regret": None,
+                        "ranking_tau": None,
+                        "top1_acc": None,
+                    },
+                }
+                for t_snap in snap_times
+            }
+            mean_mae: float | None = None
+            pooled_mae: float | None = None
+            ci_lo: float | None = None
+            ci_hi: float | None = None
+            dec_metrics: dict[str, Any] = {
+                "decision_regret": None,
+                "ranking_tau": None,
+                "top1_acc": None,
+            }
+        else:
+            scored = score_predictions(
+                gt_by_ckpt,
+                pred_by_ckpt,
+                roles=roles_by_name,
+                reference_key="quiet",
+                analytic_zero=is_null,
+                objective="target_matching",
             )
-        )
+            contrast_errors = scored["contrasts"]
+            per_checkpoint = {
+                snap_key_map[t_snap]: {
+                    **scored["per_unit"][t_snap],
+                    "_decision": {
+                        k: round(float(scored["unit_decisions"][t_snap][k]), 4)
+                        for k in ("decision_regret", "ranking_tau", "top1_acc")
+                    },
+                }
+                for t_snap in snap_times
+            }
+            mean_mae = scored["mean_contrast_mae"]
+            pooled_mae = scored["pooled_contrast_mae"]
+            dec_metrics = {
+                k: round(float(scored["decision_metrics"][k]), 4)
+                for k in ("decision_regret", "ranking_tau", "top1_acc")
+            }
+
+            boot = RolloutBootstrapResult.run(
+                {
+                    t_snap: {
+                        bname: float(
+                            gt_per_ckpt_summary[snap_key_map[t_snap]][bname][
+                                "gt_contrast"
+                            ]
+                        )
+                        for bname in gt_contrasts
+                    }
+                    for t_snap in snap_times
+                },
+                per_snap_pred,
+                reference_key="quiet",
+                n_boot=200,
+                ci=0.95,
+                seed=seed + model_seed + 13,
+                analytic_zero=is_null,
+            )
+            ci_lo, ci_hi = boot.ci
+            diverged = bool(
+                has_overflow_rollout
+                or mean_mae is None
+                or not np.isfinite(mean_mae)
+                or mean_mae > 1e6
+            )
         pred_pr = float(np.mean(rollout_prs)) if rollout_prs else None
         pr_ratio = (
             round(pred_pr / gt_pr, 3) if pred_pr is not None and gt_pr > 1e-6 else None
@@ -790,9 +721,14 @@ def evaluate_world(
                 }
                 for t_snap in snap_times
             },
-            "mean_contrast_mae": round(mean_mae, 2),
-            "pooled_contrast_mae": round(pooled_mae, 2),
-            "mae_ci95": [round(float(ci_lo), 2), round(float(ci_hi), 2)],
+            "mean_contrast_mae": round(mean_mae, 2) if mean_mae is not None else None,
+            "pooled_contrast_mae": (
+                round(pooled_mae, 2) if pooled_mae is not None else None
+            ),
+            "mae_ci95": [
+                round(float(ci_lo), 2) if ci_lo is not None else None,
+                round(float(ci_hi), 2) if ci_hi is not None else None,
+            ],
             "diverged": diverged,
             **dec_metrics,
             "pred_pr": round(pred_pr, 3) if pred_pr is not None else None,
