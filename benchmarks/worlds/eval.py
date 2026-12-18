@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import time
@@ -71,7 +72,12 @@ def decision_metrics(contrasts: dict[str, dict[str, float]]) -> dict[str, float]
             else:
                 discordant += 1
     tau = float((concordant - discordant) / pairs) if pairs > 0 else 0.0
-    top1 = 1.0 if int(np.argmax(pred)) == int(np.argmax(gt)) else 0.0
+    all_tied = float(np.max(pred) - np.min(pred)) <= 1e-9
+    top1 = (
+        0.0
+        if all_tied
+        else (1.0 if int(np.argmax(pred)) == int(np.argmax(gt)) else 0.0)
+    )
     return {
         "decision_regret": round(float(np.mean(regrets)), 4),
         "ranking_tau": round(tau, 4),
@@ -218,6 +224,125 @@ def _batch_nll(model: Any, batch: Any, *, horizon: int, n_channels: int) -> floa
     return float(-np.mean(scores_list) / (horizon * n_channels))
 
 
+SCORING_VERSION = "per_checkpoint/1"
+
+
+def _match_streams(
+    b_streams: Mapping[int, float],
+    q_streams: Mapping[int, float],
+    *,
+    t_snap: float,
+    bname: str,
+) -> tuple[list[int], list[float]]:
+    b_keys = set(b_streams)
+    q_keys = set(q_streams)
+    if not b_keys or not q_keys or b_keys != q_keys:
+        missing = sorted(q_keys - b_keys)
+        extra = sorted(b_keys - q_keys)
+        raise ValueError(
+            f"Unmatched simulator stream IDs at t={t_snap:g} for branch {bname!r}: "
+            f"missing={missing}, extra={extra}"
+        )
+    common = sorted(b_keys)
+    return common, [float(b_streams[r]) - float(q_streams[r]) for r in common]
+
+
+def score_checkpoint_contrasts(
+    gt_by_ckpt: Mapping[float, Mapping[str, Mapping[int, float]]],
+    pred_by_ckpt: Mapping[float, Mapping[str, float]],
+    roles: Mapping[str, str],
+    *,
+    is_null: bool = False,
+) -> dict[str, Any]:
+    """Score counterfactual contrasts per checkpoint before averaging across checkpoints.
+
+    Pairs simulator replicates strictly by stream ID within each checkpoint so the
+    score is invariant to stream ordering, rejects unmatched streams, and cannot
+    cancel opposite-sign errors across checkpoints.
+    """
+    snap_times = sorted(gt_by_ckpt)
+    active_names = [b for b in gt_by_ckpt[snap_times[0]] if b != "quiet"]
+
+    gt_per_ckpt: dict[float, dict[str, dict[str, Any]]] = {}
+    per_checkpoint: dict[str, dict[str, Any]] = {}
+    dec_per_ckpt: list[dict[str, float]] = []
+
+    for t_snap in snap_times:
+        q_streams = gt_by_ckpt[t_snap]["quiet"]
+        gt_per_ckpt[t_snap] = {}
+        ckpt_contrasts: dict[str, dict[str, Any]] = {}
+        pred_q = float(pred_by_ckpt[t_snap]["quiet"])
+
+        for bname in active_names:
+            b_streams = gt_by_ckpt[t_snap][bname]
+            common, diffs = _match_streams(
+                b_streams, q_streams, t_snap=t_snap, bname=bname
+            )
+            gt_c = float(np.mean(diffs))
+            gt_se = (
+                float(np.std(diffs, ddof=1) / np.sqrt(len(diffs)))
+                if len(diffs) > 1
+                else None
+            )
+            gt_per_ckpt[t_snap][bname] = {
+                "gt_contrast": gt_c,
+                "gt_se": gt_se,
+                "n_streams": len(common),
+                "stream_ids": common,
+                "paired_diffs": [float(d) for d in diffs],
+            }
+            pred_c = 0.0 if is_null else float(pred_by_ckpt[t_snap][bname]) - pred_q
+            ckpt_contrasts[bname] = {
+                "role": roles[bname],
+                "pred_contrast": pred_c,
+                "gt_contrast": gt_c,
+                "abs_err": abs(pred_c - gt_c),
+            }
+
+        dec_k = decision_metrics(ckpt_contrasts)
+        dec_per_ckpt.append(dec_k)
+        per_checkpoint[f"{t_snap:g}"] = {
+            **ckpt_contrasts,
+            "_decision": dec_k,
+        }
+
+    contrast_errors: dict[str, dict[str, Any]] = {}
+    for bname in active_names:
+        pred_cs = [per_checkpoint[f"{t:g}"][bname]["pred_contrast"] for t in snap_times]
+        gt_cs = [per_checkpoint[f"{t:g}"][bname]["gt_contrast"] for t in snap_times]
+        abs_errs = [per_checkpoint[f"{t:g}"][bname]["abs_err"] for t in snap_times]
+        mean_pred_c = float(np.mean(pred_cs))
+        mean_gt_c = float(np.mean(gt_cs))
+        contrast_errors[bname] = {
+            "role": roles[bname],
+            "pred_contrast": mean_pred_c,
+            "gt_contrast": mean_gt_c,
+            "abs_err": float(np.mean(abs_errs)),
+            "pooled_abs_err": abs(mean_pred_c - mean_gt_c),
+        }
+
+    mean_mae = float(np.mean([v["abs_err"] for v in contrast_errors.values()]))
+    pooled_mae = float(np.mean([v["pooled_abs_err"] for v in contrast_errors.values()]))
+    dec_avg = {
+        k: round(float(np.mean([d[k] for d in dec_per_ckpt])), 4)
+        for k in ("decision_regret", "ranking_tau", "top1_acc")
+    }
+    return {
+        "gt_per_ckpt": gt_per_ckpt,
+        "per_checkpoint": per_checkpoint,
+        "contrasts": contrast_errors,
+        "mean_contrast_mae": mean_mae,
+        "pooled_contrast_mae": pooled_mae,
+        "decision_metrics": dec_avg,
+    }
+
+
+def _model_seed(name: str) -> int:
+    return int.from_bytes(
+        hashlib.blake2b(name.encode("utf-8"), digest_size=4).digest(), "little"
+    ) % (2**31 - 1)
+
+
 def evaluate_world(
     world: Any,
     *,
@@ -251,15 +376,17 @@ def evaluate_world(
     wdir = w.dir
     manifest = w.manifest
     warmup = float(manifest.get("logged", {}).get("warmup", 1000.0))
-    deg_rng = np.random.default_rng(seed + 7919)
+    deg_seed = seed + 7919
+    deg_rng = np.random.default_rng(deg_seed)
 
     logged_rec = w.logged()
     grid = livn.data.group_sources(logged_rec, (grid_x, grid_y))
     assert isinstance(grid, SpatialPartition)
     deg = _degradation_kwargs(degradation)
+    deg_arg: Any = deg_seed if degradation == "channel_drop_50" else deg_rng
     logged_series = livn.data.bin_spikes(
         logged_rec, bin_size, groups=grid, start=warmup
-    ).degrade(**deg, rng=deg_rng)
+    ).degrade(**deg, rng=deg_arg)
     obs = np.asarray(logged_series.values, dtype=np.float32).T
     kept_channels = (
         [int(i) for i in logged_series.ids.tolist()]
@@ -267,7 +394,12 @@ def evaluate_world(
         else list(range(obs.shape[-1]))
     )
     act = livn.data.bin_inputs(
-        logged_rec, bin_size, spatial=True, bounds=grid.bounds, start=warmup
+        logged_rec,
+        bin_size,
+        spatial=True,
+        bounds=grid.bounds,
+        start=warmup,
+        modality=w.entry.actuation,
     )
     n_obs_channels = obs.shape[-1]
 
@@ -299,11 +431,17 @@ def evaluate_world(
         b_rec = livn.data.open(str(row["path"]))
         b_obs = np.asarray(
             livn.data.bin_spikes(b_rec, bin_size, groups=grid)
-            .degrade(**deg, rng=deg_rng)
+            .degrade(**deg, rng=deg_arg)
             .values,
             dtype=np.float32,
         ).T
-        b_act = livn.data.bin_inputs(b_rec, bin_size, spatial=True, bounds=grid.bounds)
+        b_act = livn.data.bin_inputs(
+            b_rec,
+            bin_size,
+            spatial=True,
+            bounds=grid.bounds,
+            modality=w.entry.actuation,
+        )
         snap_bucket = snaps_by_t.setdefault(t_snap, {})
         entry = snap_bucket.setdefault(
             str(row["name"]),
@@ -311,10 +449,18 @@ def evaluate_world(
                 "role": str(row["role"]),
                 "actions": b_act,
                 "totals": [],
+                "by_stream": {},
                 "obs": [],
             },
         )
-        entry["totals"].append(float(b_obs.sum()))
+        tot_val = float(b_obs.sum())
+        stream_id = int(row.get("noise_stream", len(entry["totals"])))
+        if stream_id in entry["by_stream"]:
+            raise ValueError(
+                f"Duplicate simulator stream_id={stream_id} at t={t_snap:g} for branch {row['name']!r}"
+            )
+        entry["totals"].append(tot_val)
+        entry["by_stream"][stream_id] = tot_val
         entry["obs"].append(b_obs)
 
     snap_times = sorted(snaps_by_t)
@@ -336,11 +482,48 @@ def evaluate_world(
             "mean_total": float(np.mean(all_totals)),
             "std_total": float(np.std(all_totals)),
         }
-    gt_quiet = gt_summary["quiet"]["mean_total"]
+    gt_by_ckpt: dict[float, dict[str, dict[int, float]]] = {
+        t_snap: {
+            bname: dict(snaps_by_t[t_snap][bname]["by_stream"])
+            for bname in branch_names
+        }
+        for t_snap in snap_times
+    }
+    roles_by_name = {
+        bname: str(snaps_by_t[snap_times[0]][bname]["role"]) for bname in branch_names
+    }
+    gt_per_ckpt_summary: dict[str, dict[str, Any]] = {}
+    for t_snap in snap_times:
+        q_s = gt_by_ckpt[t_snap]["quiet"]
+        ckpt_gt: dict[str, Any] = {}
+        for bname in branch_names:
+            if bname == "quiet":
+                continue
+            b_s = gt_by_ckpt[t_snap][bname]
+            common, diffs = _match_streams(b_s, q_s, t_snap=t_snap, bname=bname)
+            ckpt_gt[bname] = {
+                "gt_contrast": float(np.mean(diffs)),
+                "gt_se": (
+                    float(np.std(diffs, ddof=1) / np.sqrt(len(diffs)))
+                    if len(diffs) > 1
+                    else None
+                ),
+                "n_streams": len(common),
+                "stream_ids": common,
+                "paired_diffs": [float(d) for d in diffs],
+            }
+        gt_per_ckpt_summary[f"{t_snap:g}"] = ckpt_gt
     gt_contrasts = {
-        name: info["mean_total"] - gt_quiet
-        for name, info in gt_summary.items()
-        if name != "quiet"
+        bname: float(
+            np.mean(
+                [
+                    gt_per_ckpt_summary[f"{t:g}"][bname]["gt_contrast"]
+                    for t in snap_times
+                ]
+            )
+        )
+        for bname in branch_names
+        if bname != "quiet"
     }
 
     gt_pr = participation_ratio(test_obs)
@@ -351,9 +534,10 @@ def evaluate_world(
     master_key = jax.random.key(seed)
     results: dict[str, Any] = {}
     fitted_models: dict[str, Any] = {}
-    for idx, (mname, spec) in enumerate(_iter_model_specs(models)):
+    for mname, spec in _iter_model_specs(models):
+        model_seed = _model_seed(mname)
         init_key, fit_key, sample_key = jax.random.split(
-            jax.random.fold_in(master_key, idx), 3
+            jax.random.fold_in(master_key, model_seed), 3
         )
         if isinstance(spec, str):
             model = surrogates.make(
@@ -432,11 +616,16 @@ def evaluate_world(
             model, test_batch, horizon=horizon, n_channels=n_obs_channels
         )
 
+        is_null = isinstance(model, surrogates.EmpiricalNull) or bool(
+            getattr(model, "is_stimulus_independent", False)
+        )
         per_snap_pred: dict[float, dict[str, np.ndarray]] = {}
         rollout_prs: list[float] = []
         for s_idx, t_snap in enumerate(snap_times):
             per_snap_pred[t_snap] = {}
             for b_idx, bname in enumerate(branch_names):
+                if is_null and bname != "quiet":
+                    continue
                 b_key = jax.random.fold_in(sample_key, s_idx * 100 + b_idx)
                 b_act = jnp.asarray(
                     snaps_by_t[t_snap][bname]["actions"], dtype=jnp.float32
@@ -451,6 +640,10 @@ def evaluate_world(
                         pr_val = participation_ratio(traj)
                         if pr_val > 0.0:
                             rollout_prs.append(pr_val)
+            if is_null and "quiet" in per_snap_pred[t_snap]:
+                for bname in branch_names:
+                    if bname != "quiet":
+                        per_snap_pred[t_snap][bname] = per_snap_pred[t_snap]["quiet"]
 
         pred_branches = {
             bname: {
@@ -463,39 +656,64 @@ def evaluate_world(
             }
             for bname in branch_names
         }
-        pred_quiet = pred_branches["quiet"]["mean_total"]
-        contrast_errors = {
-            bname: {
-                "role": snaps_by_t[snap_times[0]][bname]["role"],
-                "pred_contrast": pred_branches[bname]["mean_total"] - pred_quiet,
-                "gt_contrast": gt_contrasts[bname],
-                "abs_err": abs(
-                    (pred_branches[bname]["mean_total"] - pred_quiet)
-                    - gt_contrasts[bname]
-                ),
+        pred_by_ckpt = {
+            t_snap: {
+                bname: float(per_snap_pred[t_snap][bname].mean())
+                for bname in branch_names
             }
-            for bname in gt_contrasts
+            for t_snap in snap_times
         }
+        scored = score_checkpoint_contrasts(
+            gt_by_ckpt, pred_by_ckpt, roles_by_name, is_null=is_null
+        )
+        contrast_errors = scored["contrasts"]
+        per_checkpoint = scored["per_checkpoint"]
+        mean_mae = scored["mean_contrast_mae"]
+        pooled_mae = scored["pooled_contrast_mae"]
+        dec_metrics = scored["decision_metrics"]
 
-        boot_rng = np.random.default_rng(seed + idx + 13)
-        boot_maes = []
-        for _ in range(200):
-            errs = []
-            for bname in gt_contrasts:
-                b_means = []
-                q_means = []
-                for t_snap in snap_times:
-                    bi = boot_rng.integers(0, n_samples, size=n_samples)
-                    qi = boot_rng.integers(0, n_samples, size=n_samples)
-                    b_means.append(per_snap_pred[t_snap][bname][bi].mean())
-                    q_means.append(per_snap_pred[t_snap]["quiet"][qi].mean())
-                errs.append(
-                    abs((np.mean(b_means) - np.mean(q_means)) - gt_contrasts[bname])
-                )
-            boot_maes.append(float(np.mean(errs)))
-        ci_lo, ci_hi = np.percentile(boot_maes, [2.5, 97.5])
+        if is_null:
+            ci_lo, ci_hi = mean_mae, mean_mae
+        else:
+            boot_rng = np.random.default_rng(seed + model_seed + 13)
+            boot_maes = []
+            for _ in range(200):
+                # Reuse one resampled quiet mean per checkpoint across all active contrasts
+                q_boot = {
+                    t_snap: float(
+                        per_snap_pred[t_snap]["quiet"][
+                            boot_rng.integers(0, n_samples, size=n_samples)
+                        ].mean()
+                    )
+                    for t_snap in snap_times
+                }
+                errs = []
+                for bname in gt_contrasts:
+                    ckpt_errs = []
+                    for t_snap in snap_times:
+                        bi = boot_rng.integers(0, n_samples, size=n_samples)
+                        pred_c_k = (
+                            float(per_snap_pred[t_snap][bname][bi].mean())
+                            - q_boot[t_snap]
+                        )
+                        gt_c_k = float(
+                            gt_per_ckpt_summary[f"{t_snap:g}"][bname]["gt_contrast"]
+                        )
+                        ckpt_errs.append(abs(pred_c_k - gt_c_k))
+                    errs.append(float(np.mean(ckpt_errs)))
+                boot_maes.append(float(np.mean(errs)))
+            ci_lo, ci_hi = np.percentile(boot_maes, [2.5, 97.5])
 
-        dec_metrics = decision_metrics(contrast_errors)
+        diverged = bool(
+            not np.isfinite(mean_mae)
+            or mean_mae > 1e6
+            or any(
+                not np.all(np.isfinite(per_snap_pred[t][b]))
+                or float(np.max(np.abs(per_snap_pred[t][b]))) > 1e6
+                for t in snap_times
+                for b in branch_names
+            )
+        )
         pred_pr = float(np.mean(rollout_prs)) if rollout_prs else None
         pr_ratio = (
             round(pred_pr / gt_pr, 3) if pred_pr is not None and gt_pr > 1e-6 else None
@@ -560,12 +778,22 @@ def evaluate_world(
             "best_step": best_step,
             "dev_nll_per_bin_ch": round(best_dev, 5),
             "test_nll_per_bin_ch": round(test_nll, 5),
+            "dev_nll_raw": float(best_dev),
+            "test_nll_raw": float(test_nll),
             "branches": pred_branches,
             "contrasts": contrast_errors,
-            "mean_contrast_mae": round(
-                float(np.mean([v["abs_err"] for v in contrast_errors.values()])), 2
-            ),
+            "per_checkpoint": per_checkpoint,
+            "rollout_totals": {
+                f"{t_snap:g}": {
+                    bname: [float(x) for x in per_snap_pred[t_snap][bname].tolist()]
+                    for bname in branch_names
+                }
+                for t_snap in snap_times
+            },
+            "mean_contrast_mae": round(mean_mae, 2),
+            "pooled_contrast_mae": round(pooled_mae, 2),
             "mae_ci95": [round(float(ci_lo), 2), round(float(ci_hi), 2)],
+            "diverged": diverged,
             **dec_metrics,
             "pred_pr": round(pred_pr, 3) if pred_pr is not None else None,
             "pr_ratio": pr_ratio,
@@ -605,11 +833,16 @@ def evaluate_world(
                     "surrogate": mrep["surrogate_sums"],
                 }
 
+    fam_clean = str(manifest["family"]).replace("_regimes", "")
     return {
+        "scoring_version": SCORING_VERSION,
         "world_dir": str(wdir),
         "family": manifest["family"],
         "loc": manifest["loc"],
+        "circuit_id": f"{fam_clean}_loc{manifest['loc']}",
         "degradation": degradation,
+        "kept_channels": kept_channels,
+        "n_populated_channels": int(np.sum(obs.sum(axis=0) > 0)),
         "train_budget": (
             float(i_train_end * bin_size)
             if train_budget is not None
@@ -622,6 +855,17 @@ def evaluate_world(
         "centroids": grid.centers.tolist(),
         "gt_branches": gt_summary,
         "gt_contrasts": gt_contrasts,
+        "gt_per_checkpoint": gt_per_ckpt_summary,
+        "gt_stream_totals": {
+            f"{t_snap:g}": {
+                bname: {
+                    str(r): float(v)
+                    for r, v in sorted(gt_by_ckpt[t_snap][bname].items())
+                }
+                for bname in branch_names
+            }
+            for t_snap in snap_times
+        },
         "ipc_controls": ipc_controls,
         "models": results,
     }

@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from livn.types import Decoding, Encoding
+from livn.types import Capability, Decoding, Encoding, supports
 from livn.utils import P
 from systems.run import Run as SystemsRun
 
@@ -139,7 +139,7 @@ class BranchingReplay(Decoding):
     branch_mode: Literal["snapshot", "prefix"] = "snapshot"
     opsin: str | None = "ChR2H134R"
     warmup: float = 1000.0
-    n_noise_streams: int = 3
+    n_noise_streams: int = 5
     snapshot_times: list[float] | None = None
     record_membrane_current: bool = True
     record_voltage: bool = False
@@ -264,7 +264,15 @@ class BranchingReplay(Decoding):
                 outputs=env.io,
             )
 
-        snap_end = env.save_state() if self.branch_mode == "snapshot" else None
+        no_checkpoints = (
+            self.snapshot_times is not None and len(self.snapshot_times) == 0
+        )
+        can_branch = not no_checkpoints and (
+            self.branch_mode != "snapshot" or supports(env, Capability.SNAPSHOT)
+        )
+        snap_end = (
+            env.save_state() if can_branch and self.branch_mode == "snapshot" else None
+        )
         logged_dir = out_path / "logged.rsf"
         world_ext: dict[str, Any] = {
             "family": self.family,
@@ -306,6 +314,9 @@ class BranchingReplay(Decoding):
             if is_root
             else 0
         )
+
+        if not can_branch:
+            return None
 
         if self.actuation == "electrical":
             n_b = round(_BRANCH_DURATION / inputs_dt)
@@ -441,7 +452,7 @@ class BranchingReplay(Decoding):
                 if abs(t_req - total_duration) < 1e-6 and snap_end is not None:
                     snaps.append(snap_end)
                 else:
-                    env.clear()
+                    env.clear(reseed=False)
                     if is_somatic:
                         n_pre = round(t_req / inputs_dt)
                         pre_stim = _build_stim(probe_inputs[:n_pre])
@@ -830,7 +841,23 @@ class Worlds(SystemsRun):
         base_ratios = dict(kwargs.get("ratios") or {"EXC": 0.8, "INH": 0.2})
         env_params: dict[str, float] = {}
         for name, val in raw_params.items():
-            if name.startswith("connectivity-"):
+            if name.startswith("system-"):
+                # Frozen EI fronts use the same degree convention as the EI
+                # tuning target. Preserve projections disabled by the spec.
+                key = name.removeprefix("system-")
+                if key in {"sigma", "velocity"}:
+                    connectivity[key] = val
+                elif "->" in key and key in degrees:
+                    if degrees[key] <= 0:
+                        continue
+                    ref = (connectivity.get("degree_reference") or {}).get(key)
+                    if ref and connectivity.get("degree_rule") != "fixed_degree":
+                        pre = key.split("->", 1)[0]
+                        val *= kwargs["populations"][pre]["ratio"] / ref
+                    degrees[key] = val
+                else:
+                    raise ValueError(f"Unknown EI structural parameter {name!r}")
+            elif name.startswith("connectivity-"):
                 key = name.removeprefix("connectivity-")
                 if key == "length_scale":
                     connectivity["length_scale"] = val

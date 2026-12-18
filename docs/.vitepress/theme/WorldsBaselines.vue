@@ -24,6 +24,7 @@ interface RecordRow {
     dev_nll: number;
     counterfactual_mae: number;
     mae_ci95: number[];
+    diverged?: boolean;
     decision_regret: number | null;
     ranking_tau: number | null;
     top1_acc: number | null;
@@ -187,6 +188,10 @@ function robustCeiling(vals: number[]): number {
     return Math.max(top, 1e-6);
 }
 
+function isValidCounterfactual(r: RecordRow): boolean {
+    return !r.diverged && Number.isFinite(r.counterfactual_mae) && r.counterfactual_mae <= 1e6;
+}
+
 const aggregatedRows = computed(() => {
     const ids = activeWorldIds.value;
     const filtered = records.filter(
@@ -199,22 +204,24 @@ const aggregatedRows = computed(() => {
     const rows = models
         .map((m) => {
             const mRecs = filtered.filter((r) => r.model === m.id);
+            const validCfRecs = mRecs.filter(isValidCounterfactual);
+            const nDiverged = mRecs.length - validCfRecs.length;
             const fwd = mean(mRecs.map((r) => r.forward_nll));
             const dev = mean(mRecs.map((r) => r.dev_nll));
-            const cf = mean(mRecs.map((r) => r.counterfactual_mae));
-            const ciHalf = mean(
-                mRecs.map((r) =>
-                    r.mae_ci95 && r.mae_ci95.length === 2
-                        ? Math.abs(r.mae_ci95[1] - r.mae_ci95[0]) / 2
-                        : null
-                )
-            );
+            const cf = mean(validCfRecs.map((r) => r.counterfactual_mae));
+            const singleCi: [number, number] | null =
+                mRecs.length === 1 &&
+                validCfRecs.length === 1 &&
+                mRecs[0].mae_ci95 &&
+                mRecs[0].mae_ci95.length === 2
+                    ? [mRecs[0].mae_ci95[0], mRecs[0].mae_ci95[1]]
+                    : null;
             const regret = mean(mRecs.map((r) => r.decision_regret));
             const tau = mean(mRecs.map((r) => r.ranking_tau));
             const top1 = mean(mRecs.map((r) => r.top1_acc));
-            const matched = mean(mRecs.map((r) => r.matched_err));
-            const spatial = mean(mRecs.map((r) => r.spatial_ood_err));
-            const dose = mean(mRecs.map((r) => r.dose_ood_err));
+            const matched = mean(validCfRecs.map((r) => r.matched_err));
+            const spatial = mean(validCfRecs.map((r) => r.spatial_ood_err));
+            const dose = mean(validCfRecs.map((r) => r.dose_ood_err));
             const prRatio = mean(mRecs.map((r) => r.pr_ratio));
             const stateR2 = mean(mRecs.map((r) => r.state_probe_r2));
             const fit = mean(mRecs.map((r) => r.fit_s));
@@ -225,11 +232,12 @@ const aggregatedRows = computed(() => {
                 family: m.family,
                 color: m.color,
                 n_worlds: mRecs.length,
+                n_diverged: nDiverged,
                 forward_nll: fwd,
                 dev_nll: dev,
                 delta_null: deltaNull,
                 counterfactual_mae: cf,
-                cf_ci_half: ciHalf,
+                cf_ci_range: singleCi,
                 decision_regret: regret,
                 ranking_tau: tau,
                 top1_acc: top1,
@@ -259,12 +267,22 @@ const robustnessRows = computed(() => {
 
     const rows = models
         .map((m) => {
-            const byDeg = (deg: string) =>
-                mean(
-                    filtered
-                        .filter((r) => r.model === m.id && r.degradation === deg)
-                        .map((r) => r[metric])
-                );
+            const byDeg = (deg: string) => {
+                const degRecs = filtered.filter((r) => r.model === m.id && r.degradation === deg);
+                if (metric === "counterfactual_mae") {
+                    const validRecs = degRecs.filter(isValidCounterfactual);
+                    return {
+                        val: mean(validRecs.map((r) => r.counterfactual_mae)),
+                        nDiverged: degRecs.length - validRecs.length,
+                        count: degRecs.length,
+                    };
+                }
+                return {
+                    val: mean(degRecs.map((r) => r[metric])),
+                    nDiverged: 0,
+                    count: degRecs.length,
+                };
+            };
             const clean = byDeg("none");
             const drop = byDeg("channel_drop_50");
             const thin = byDeg("spike_thin_50");
@@ -273,12 +291,16 @@ const robustnessRows = computed(() => {
                 label: m.label,
                 family: m.family,
                 color: m.color,
-                clean,
-                channel_drop_50: drop,
-                spike_thin_50: thin,
+                clean: clean.val,
+                channel_drop_50: drop.val,
+                spike_thin_50: thin.val,
+                clean_diverged: clean.nDiverged,
+                channel_drop_50_diverged: drop.nDiverged,
+                spike_thin_50_diverged: thin.nDiverged,
+                n_total: clean.count + drop.count + thin.count,
             };
         })
-        .filter((r) => r.clean !== null || r.channel_drop_50 !== null || r.spike_thin_50 !== null);
+        .filter((r) => r.n_total > 0);
 
     return rows.sort((a, b) => {
         const av = (a as Record<string, unknown>)[sortKey.value];
@@ -388,11 +410,15 @@ const scatterLayout = computed(() => {
         const cx = clampedX ? pad.left + iw : sx(rawX);
         const cy = clampedY ? pad.top + 6 : sy(rawY);
         const r = p.decision_regret !== null ? 7 + (1 - Math.min(1, p.decision_regret)) * 7 : 9;
-        const half = p.cf_ci_half ?? 0;
+        const ciRange = p.cf_ci_range;
         const ciLoY =
-            !clampedY && half > 0 ? Math.min(pad.top + ih, sy(Math.max(yMin, rawY - half))) : cy;
+            !clampedY && ciRange
+                ? Math.min(pad.top + ih, sy(Math.max(yMin, ciRange[0])))
+                : cy;
         const ciHiY =
-            !clampedY && half > 0 ? Math.max(pad.top, sy(Math.min(yMax, rawY + half))) : cy;
+            !clampedY && ciRange
+                ? Math.max(pad.top, sy(Math.min(yMax, ciRange[1])))
+                : cy;
         const placeLeft = cx > pad.left + iw * 0.78;
         return {
             ...p,
@@ -988,7 +1014,12 @@ function togglePinnedModel(id: string) {
                                     style="background: #0d9488"
                                     :style="{ width: barWidth(row.clean, maxRobVal) }"
                                 />
-                                <span>{{ formatNum(row.clean, robustnessMetric === "forward_nll" ? 3 : 1) }}</span>
+                                <span>
+                                    {{ formatNum(row.clean, robustnessMetric === "forward_nll" ? 3 : 1) }}
+                                    <small v-if="row.clean_diverged > 0" class="wl-ci">
+                                        ({{ row.clean_diverged }} div.)
+                                    </small>
+                                </span>
                             </div>
                             <div class="wl-mini-bar">
                                 <div
@@ -996,7 +1027,12 @@ function togglePinnedModel(id: string) {
                                     style="background: #d97706"
                                     :style="{ width: barWidth(row.channel_drop_50, maxRobVal) }"
                                 />
-                                <span>{{ formatNum(row.channel_drop_50, robustnessMetric === "forward_nll" ? 3 : 1) }}</span>
+                                <span>
+                                    {{ formatNum(row.channel_drop_50, robustnessMetric === "forward_nll" ? 3 : 1) }}
+                                    <small v-if="row.channel_drop_50_diverged > 0" class="wl-ci">
+                                        ({{ row.channel_drop_50_diverged }} div.)
+                                    </small>
+                                </span>
                             </div>
                             <div class="wl-mini-bar">
                                 <div
@@ -1004,7 +1040,12 @@ function togglePinnedModel(id: string) {
                                     style="background: #e11d48"
                                     :style="{ width: barWidth(row.spike_thin_50, maxRobVal) }"
                                 />
-                                <span>{{ formatNum(row.spike_thin_50, robustnessMetric === "forward_nll" ? 3 : 1) }}</span>
+                                <span>
+                                    {{ formatNum(row.spike_thin_50, robustnessMetric === "forward_nll" ? 3 : 1) }}
+                                    <small v-if="row.spike_thin_50_diverged > 0" class="wl-ci">
+                                        ({{ row.spike_thin_50_diverged }} div.)
+                                    </small>
+                                </span>
                             </div>
                         </div>
                     </div>
@@ -1063,8 +1104,11 @@ function togglePinnedModel(id: string) {
                             <div class="metric-cell">
                                 <span>
                                     {{ formatNum(row.counterfactual_mae, 1) }}
-                                    <small v-if="row.cf_ci_half !== null && row.cf_ci_half < 1e5" class="wl-ci">
-                                        ±{{ formatNum(row.cf_ci_half, 1) }}
+                                    <small v-if="row.cf_ci_range" class="wl-ci">
+                                        [{{ formatNum(row.cf_ci_range[0], 1) }}, {{ formatNum(row.cf_ci_range[1], 1) }}]
+                                    </small>
+                                    <small v-if="row.n_diverged > 0" class="wl-ci">
+                                        ({{ row.n_diverged }} div.)
                                     </small>
                                 </span>
                                 <div class="bar-track">
@@ -1179,8 +1223,11 @@ function togglePinnedModel(id: string) {
                             <div class="metric-cell">
                                 <span>
                                     {{ formatNum(row.counterfactual_mae, 1) }}
-                                    <small v-if="row.cf_ci_half !== null && row.cf_ci_half < 1e5" class="wl-ci">
-                                        ±{{ formatNum(row.cf_ci_half, 1) }}
+                                    <small v-if="row.cf_ci_range" class="wl-ci">
+                                        [{{ formatNum(row.cf_ci_range[0], 1) }}, {{ formatNum(row.cf_ci_range[1], 1) }}]
+                                    </small>
+                                    <small v-if="row.n_diverged > 0" class="wl-ci">
+                                        ({{ row.n_diverged }} div.)
                                     </small>
                                 </span>
                                 <div class="bar-track">
@@ -1242,6 +1289,9 @@ function togglePinnedModel(id: string) {
                         <td class="muted">{{ row.family }}</td>
                         <td class="num" :class="{ best: isBest(row.clean, bestRobClean) }">
                             {{ formatNum(row.clean, robustnessMetric === "forward_nll" ? 3 : 1) }}
+                            <small v-if="row.clean_diverged > 0" class="wl-ci">
+                                ({{ row.clean_diverged }} div.)
+                            </small>
                         </td>
                         <td
                             class="num"
@@ -1253,6 +1303,9 @@ function togglePinnedModel(id: string) {
                                     robustnessMetric === "forward_nll" ? 3 : 1
                                 )
                             }}
+                            <small v-if="row.channel_drop_50_diverged > 0" class="wl-ci">
+                                ({{ row.channel_drop_50_diverged }} div.)
+                            </small>
                         </td>
                         <td
                             class="num"
@@ -1264,6 +1317,9 @@ function togglePinnedModel(id: string) {
                                     robustnessMetric === "forward_nll" ? 3 : 1
                                 )
                             }}
+                            <small v-if="row.spike_thin_50_diverged > 0" class="wl-ci">
+                                ({{ row.spike_thin_50_diverged }} div.)
+                            </small>
                         </td>
                     </tr>
                 </tbody>

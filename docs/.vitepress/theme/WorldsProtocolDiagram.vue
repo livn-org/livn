@@ -29,7 +29,7 @@ const MODALITIES: Record<Modality, ModalitySpec> = {
         matchedSpec: "Site 0 · 25 ms · 1× irradiance",
         oodSiteSpec: "Site 3 (unseen) · 25 ms · 1× irradiance",
         oodDoseSpec: "Site 0 · 50 ms (2× width) · 1× irradiance",
-        streams: "3 matched noise streams per snapshot (24 branch runs/world)",
+        streams: "5 matched noise streams per snapshot (40 branch runs/world)",
         circuits: "E, EI, E3I (19 worlds)",
     },
     electrical: {
@@ -42,7 +42,7 @@ const MODALITIES: Record<Modality, ModalitySpec> = {
         matchedSpec: "Electrode 0 · 25 µA (1×) biphasic",
         oodSiteSpec: "Electrode 3 (unseen) · 25 µA (1×) biphasic",
         oodDoseSpec: "Electrode 0 · 50 µA (2× amplitude) biphasic",
-        streams: "3 matched noise streams per snapshot (24 branch runs/world)",
+        streams: "5 matched noise streams per snapshot (40 branch runs/world)",
         circuits: "E, EI, E3I (3 worlds)",
     },
     somatic: {

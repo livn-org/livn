@@ -397,10 +397,12 @@ def evaluate_paired_ipc(
         chance_caps,
     )
 
+    from benchmarks.worlds.eval import _model_seed
+
     master_key = jax.random.key(seed + 1337)
     model_reports: dict[str, Any] = {}
-    for m_idx, (mname, model) in enumerate(surrogates.items()):
-        m_key = jax.random.fold_in(master_key, m_idx)
+    for mname, model in surrogates.items():
+        m_key = jax.random.fold_in(master_key, _model_seed(mname))
         surr_x: dict[str, list[np.ndarray]] = {"train": [], "val": [], "test": []}
         for s_idx, split in enumerate(("train", "val", "test")):
             for r_idx, st in enumerate(split_streams[split]):

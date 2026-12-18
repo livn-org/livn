@@ -170,6 +170,7 @@ class World:
         source: str | Path | None = None,
         revision: str | None = None,
         cache_dir: str | Path | None = None,
+        release_version: str | None = None,
     ) -> None:
         self.entry = entry
         self.id = entry.id
@@ -178,17 +179,19 @@ class World:
         self._source = source
         self._revision = revision
         self._cache_dir = cache_dir
+        self._release_version = release_version
         mp = self.dir / "world_manifest.json"
         if not mp.is_file():
             raise FileNotFoundError(f"Missing world_manifest.json in {self.dir}")
         self.manifest: dict[str, Any] = json.loads(mp.read_text())
 
     def _fetch_release_file(self, relpath: str) -> Path | None:
-        if self._release_root is not None:
+        is_remote = self._source is not None and not _is_local(self._source)
+        if not is_remote and self._release_root is not None:
             local = self._release_root / relpath
             if local.is_file():
                 return local
-        if self._source is None or _is_local(self._source):
+        if not is_remote or self._source is None:
             return None
         s = str(self._source).strip("/")
         if s.startswith("hf://buckets/"):
@@ -202,7 +205,14 @@ class World:
             root = Path(
                 livn.data._hf_bucket_cache_root(bucket_id, cache_dir=self._cache_dir)
             )
-            dest = root / remote
+            ver_dir = (
+                root / f"v{self._release_version}"
+                if self._release_version
+                else root / "unversioned"
+            )
+            dest = ver_dir / remote
+            if dest.is_file():
+                return dest
             dest.parent.mkdir(parents=True, exist_ok=True)
             from huggingface_hub import HfApi
 
@@ -261,43 +271,33 @@ class World:
         return json.loads((self.ipc_dir / "ipc_manifest.json").read_text())
 
     def env(self, **kwargs) -> Any:
+        if self.entry.family == "CA1" or self.entry.actuation == "somatic_current":
+            raise NotImplementedError("Use `benchmarks.interface.worlds ~ca1`")
         rec = self.logged()
-        if "io" not in kwargs and hasattr(rec, "stimulus_channels"):
-            stim_ch = rec.stimulus_channels()
-            if stim_ch:
-                from livn.io import MEA, PatternedLight
+        fam = self.entry.family.replace("_regimes", "")
+        if "model" not in kwargs and fam in ("E", "EI", "E3I"):
+            from livn.models.rcsd import ReducedCalciumSomaDendrite
+            from livn.system import predefined_document
 
-                first_kind = stim_ch[0].get("kind")
-                if first_kind == "light":
-                    spots = [
-                        [
-                            i,
-                            float(c["shape"]["x"]),
-                            float(c["shape"]["y"]),
-                            float(c["shape"].get("radius", 150.0)),
-                        ]
-                        for i, c in enumerate(stim_ch)
-                    ]
-                    kwargs["io"] = PatternedLight(spots)
-                elif (
-                    first_kind in ("electrode", "electrical")
-                    and self.entry.actuation == "electrical"
-                ):
-                    coords = [
-                        [
-                            i,
-                            float(c["shape"]["x"]),
-                            float(c["shape"]["y"]),
-                            5.0,
-                        ]
-                        for i, c in enumerate(stim_ch)
-                    ]
-                    kwargs["io"] = MEA(coords)
+            base_doc = json.loads(Path(predefined_document(fam)).read_text())
+            model_ref = base_doc.get("model")
+            model_kwargs: dict[str, Any] = (
+                dict(model_ref.get("kwargs") or {})
+                if isinstance(model_ref, dict)
+                else {}
+            )
+            if self.entry.actuation == "optical":
+                opsin = self.entry.opsin or "ChR2H134R"
+                model_kwargs.update({"input_mode": "irradiance", "opsin": opsin})
+                if opsin == "RhO3c":
+                    model_kwargs["opsin_params"] = {"g0_pS": 2500.0}
+            else:
+                model_kwargs.pop("input_mode", None)
+            kwargs["model"] = ReducedCalciumSomaDendrite(**model_kwargs)
         if "params" not in kwargs:
             cand_path = (
                 Path(__file__).resolve().parents[1] / "interface" / "ei_candidates.json"
             )
-            fam = self.entry.family.replace("_regimes", "")
             if cand_path.is_file() and fam in ("E", "EI", "E3I"):
                 cands = json.loads(cand_path.read_text())
                 match = next(
@@ -311,7 +311,57 @@ class World:
                 if match is not None and isinstance(match.get("params"), dict):
                     kwargs["params"] = dict(match["params"])
                     kwargs.setdefault("strict", False)
-        return livn.make(rec, **kwargs)
+        custom_io = "io" in kwargs
+        env = livn.make(rec, **kwargs)
+        if not custom_io and hasattr(rec, "stimulus_channels"):
+            stim_ch = rec.stimulus_channels()
+            if stim_ch:
+                from livn.io import (
+                    MEA,
+                    ComposedIO,
+                    GaussianProfile,
+                    Medium,
+                    PatternedLight,
+                )
+
+                first_kind = stim_ch[0].get("kind")
+                if first_kind == "light":
+                    spots = [
+                        [
+                            i,
+                            float(c["shape"]["x"]),
+                            float(c["shape"]["y"]),
+                            float(c["shape"].get("radius", 150.0)),
+                        ]
+                        for i, c in enumerate(stim_ch)
+                    ]
+                    irradiance = float(
+                        stim_ch[0].get("full_scale", {}).get("value", 15.0)
+                    )
+                    light = PatternedLight(
+                        spots,
+                        irradiance=irradiance,
+                        medium=Medium(optical=GaussianProfile(width=200.0)),
+                    )
+                    env.io = ComposedIO(inputs=light, outputs=env.system.default_io())
+                elif (
+                    first_kind in ("electrode", "electrical")
+                    and self.entry.actuation == "electrical"
+                ):
+                    coords = [
+                        [
+                            i,
+                            float(c["shape"]["x"]),
+                            float(c["shape"]["y"]),
+                            5.0,
+                        ]
+                        for i, c in enumerate(stim_ch)
+                    ]
+                    stim_mea = MEA(coords, input_radius=400.0)
+                    env.io = ComposedIO(
+                        inputs=stim_mea, outputs=env.system.default_io()
+                    )
+        return env
 
     def gym_env(self, encoding: Any, decoding: Any, **env_kwargs) -> Any:
         from livn.env.gymnasium import GymnasiumEnv
@@ -376,7 +426,7 @@ class World:
         degradation: str = "none",
         template: Any = None,
         n_channels: int | None = None,
-        context: int = 25,
+        context: int = 10,
     ) -> Any:
         rel = self.entry.checkpoints.get(degradation, {}).get(model_name)
         rel_candidates = [
@@ -384,9 +434,10 @@ class World:
             f"checkpoints/{self.id}_{degradation}/{model_name}.eqx",
             f"checkpoints/{self.id}_{degradation}/{model_name}",
         ]
+        is_remote = self._source is not None and not _is_local(self._source)
         ckpt_path: Path | None = None
         for r in rel_candidates:
-            if self._release_root is not None:
+            if not is_remote and self._release_root is not None:
                 cand = self._release_root / r
                 if cand.exists():
                     ckpt_path = cand
@@ -500,6 +551,7 @@ class Catalog:
             source=self._source,
             revision=self._revision,
             cache_dir=self._cache_dir,
+            release_version=self.release_version,
         )
 
     def first(self) -> World:

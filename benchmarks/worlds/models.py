@@ -169,7 +169,7 @@ def fit_model(
             else:
                 kwargs.setdefault(name, value)
 
-    best_holder: dict[str, Any] = {"model": model, "loss": float("inf"), "step": 0}
+    best_holder: dict[str, Any] = {"model": model, "loss": float("inf"), "state": None}
     if val_batch is not None:
         horizon = int(val_batch.actions.shape[1])
         n_channels = int(val_batch.observations.shape[-1])
@@ -189,9 +189,13 @@ def fit_model(
             return {"nll": float(-jnp.mean(scores) / (horizon * n_channels))}
 
         def _on_improve(step, value, state):
+            del step
+            val = float(value)
+            if not np.isfinite(val):
+                return
             best_holder["model"] = _reconstruct(state)
-            best_holder["loss"] = float(value)
-            best_holder["step"] = int(step) + 1
+            best_holder["loss"] = val
+            best_holder["state"] = state
 
         val_cb = Validate(_val_fn, every=eval_every, start=True)
         best_cb = Best(
@@ -199,6 +203,24 @@ def fit_model(
         )
         callbacks = [*list(kwargs.pop("callbacks", ())), val_cb, best_cb]
         kwargs["callbacks"] = callbacks
+
+    def _restore_best(res):
+        best_state = best_holder["state"]
+        if (
+            val_batch is None
+            or best_state is None
+            or not np.isfinite(best_holder["loss"])
+        ):
+            return res
+        updates: dict[str, Any] = {
+            "model": best_holder["model"],
+            "state": best_state,
+        }
+        if hasattr(res, "theta") and hasattr(best_state, "theta"):
+            updates["theta"] = best_state.theta
+        if hasattr(res, "_internal") and hasattr(best_state, "theta"):
+            updates["_internal"] = best_state.theta
+        return dataclasses.replace(res, **updates)
 
     if hasattr(model, "fit_batch"):
         res = model.fit_batch(
@@ -209,9 +231,7 @@ def fit_model(
             objective=objective,
             **kwargs,
         )
-        if val_batch is not None and np.isfinite(best_holder["loss"]):
-            return dataclasses.replace(res, model=best_holder["model"])
-        return res
+        return _restore_best(res)
 
     kwargs.setdefault("params", eqx.is_inexact_array)
     if objective is None:
@@ -234,9 +254,7 @@ def fit_model(
         key=key,
         **kwargs,
     )
-    if val_batch is not None and np.isfinite(best_holder["loss"]):
-        return dataclasses.replace(res, model=best_holder["model"])
-    return res
+    return _restore_best(res)
 
 
 __all__ = [

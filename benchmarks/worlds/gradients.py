@@ -223,7 +223,7 @@ def spatial_project_jax(
 ) -> jax.Array:
     """Differentiably project ``(H, n_sites)`` drive onto ``(H, 3)`` ``(x, y, amp)``."""
     x_lo, x_hi, y_lo, y_hi = bounds
-    u_pos = jax.nn.relu(u)
+    u_pos = jnp.where(u >= 0.0, u, 0.0)
     total = jnp.sum(u_pos, axis=-1)
     safe_total = jnp.maximum(total, 1e-6)
     weights = u_pos / safe_total[:, None]
@@ -244,7 +244,7 @@ def gradient_alignment_metrics(
     j_base: float,
     j_surr_step: float,
     j_oracle_step: float,
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     gs = np.asarray(g_surr, dtype=np.float64).ravel()
     gt = np.asarray(g_true, dtype=np.float64).ravel()
     ns = float(np.linalg.norm(gs))
@@ -262,15 +262,15 @@ def gradient_alignment_metrics(
         )
     oracle_gain = float(j_oracle_step - j_base)
     surr_gain = float(j_surr_step - j_base)
-    transfer = (
-        float(np.clip(surr_gain / oracle_gain, -2.0, 2.0))
-        if abs(oracle_gain) > 1e-9
-        else 0.0
+    transfer: float | None = (
+        round(float(np.clip(surr_gain / oracle_gain, -2.0, 2.0)), 4)
+        if oracle_gain > 1e-9
+        else None
     )
     return {
         "grad_cosine": round(cosine, 4),
         "sign_agreement": round(sign_agree, 4),
-        "first_order_transfer": round(transfer, 4),
+        "one_step_transfer": transfer,
         "grad_norm_surr": round(ns, 6),
         "grad_norm_true": round(nt, 6),
     }
@@ -299,7 +299,11 @@ def run_gradient_alignment_benchmark(
     step_size: float = 0.15,
     seed: int = 42,
     output_path: str | Path | None = None,
+    jacobian_dir: str | Path | None = None,
 ) -> dict[str, Any]:
+    """Run the control benchmark, or save local derivatives for offline comparisons."""
+    if jacobian_dir is not None and output_path is not None:
+        raise ValueError("Choose either jacobian_dir or the control report output_path")
     os.environ.setdefault("LIVN_BACKEND", "diffrax")
     import livn
     from livn.backend import backend
@@ -441,10 +445,11 @@ def run_gradient_alignment_benchmark(
         test_obs, test_act, context=context, horizon=horizon, stride=1
     )
 
-    # 2. Define ID (sites 0, 1, 2) and Spatial OOD (site 3) probe points
+    # 2. Define ID (sites 0, 1, 2 only; site 3 strictly 0) and Spatial OOD (site 3) probes
     probe_specs: list[tuple[str, str, np.ndarray]] = []
     for site in (0, 1, 2):
-        u_p = np.full((horizon, 4), 0.05, dtype=np.float32)
+        u_p = np.zeros((horizon, 4), dtype=np.float32)
+        u_p[:, :3] = 0.05
         u_p[1:3, site] = 1.0
         probe_specs.append((f"id_site_{site}", "id", u_p))
     for amp_idx, amp in enumerate((0.8, 1.2, 1.6)):
@@ -463,9 +468,10 @@ def run_gradient_alignment_benchmark(
         _, pullback = jax.vjp(_sim_zone_activity, u_j)
         return jax.vmap(lambda dy: pullback(dy)[0])(dys)
 
-    # First evaluate y_sim(u) once per probe and dy = dJ/dy_sim for every (task, dec, state)
+    # In derivative-only mode, save_derivatives evaluates the responses instead.
+    control_probes = probe_specs if jacobian_dir is None else []
     sim_y_cache: dict[str, jax.Array] = {
-        pname: sim_jit(jnp.asarray(u_np)) for pname, _cond, u_np in probe_specs
+        pname: sim_jit(jnp.asarray(u_np)) for pname, _cond, u_np in control_probes
     }
     task_eval_fns: dict[tuple[str, str, int], Any] = {}
     task_vg_fns: dict[tuple[str, str, int], Any] = {}
@@ -486,8 +492,33 @@ def run_gradient_alignment_benchmark(
                 task_vg_fns[tk] = jax.jit(jax.value_and_grad(_task_from_y))
                 task_keys_ordered.append(tk)
 
-    gt_cache: dict[tuple[str, str, int, str], tuple[float, np.ndarray, float]] = {}
-    for pname, _cond, u_np in probe_specs:
+    gt_cache: dict[
+        tuple[str, str, int, str], tuple[float, np.ndarray, float, float]
+    ] = {}
+
+    def save_derivatives(directory: Path, name, predict, pullback):
+        # Rows index time x zone, columns time x stimulation site. Using a basis
+        # lets all subsequent comparisons reuse exactly the same derivatives.
+        directory.mkdir(parents=True, exist_ok=True)
+        basis = jnp.eye(horizon * n_zones, dtype=jnp.float32).reshape(
+            -1, horizon, n_zones
+        )
+        arrays = {}
+        for pname, _, u_np in probe_specs:
+            u = jnp.asarray(u_np)
+            y = predict(u)
+            arrays[pname + "_response"] = np.asarray(y)
+            arrays[pname + "_jacobian"] = np.asarray(pullback(u, basis)).reshape(
+                y.size, u.size
+            )
+            arrays[pname + "_sensitivity"] = np.stack(
+                [np.asarray(task_vg_fns[tk](y)[1]).ravel() for tk in task_keys_ordered]
+            )
+        np.savez_compressed(directory / f"{name}.npz", allow_pickle=False, **arrays)
+
+    if jacobian_dir is not None:
+        save_derivatives(Path(jacobian_dir), "simulator", sim_jit, _sim_vjp_batch)
+    for pname, _cond, u_np in control_probes:
         u_j = jnp.asarray(u_np)
         y_base = sim_y_cache[pname]
         j_bases: list[float] = []
@@ -503,22 +534,31 @@ def run_gradient_alignment_benchmark(
             g_true = g_trues[idx_k]
             j_base = j_bases[idx_k]
             gnorm = float(np.linalg.norm(g_true))
+            eff_step = float(step_size)
+            j_oracle = j_base
             if gnorm > 1e-12:
-                u_oracle = jnp.clip(
-                    u_j + step_size * jnp.asarray(g_true / gnorm, dtype=jnp.float32),
-                    0.0,
-                    3.0,
-                )
-                j_oracle = float(task_eval_fns[tk](sim_jit(u_oracle)))
-            else:
-                j_oracle = j_base
-            gt_cache[(*tk, pname)] = (j_base, g_true, j_oracle)
+                unit_gt = jnp.asarray(g_true / gnorm, dtype=jnp.float32)
+                for scale in (1.0, 0.5, 0.25, 0.1):
+                    cand_step = float(step_size) * scale
+                    u_oracle = jnp.clip(u_j + cand_step * unit_gt, 0.0, 3.0)
+                    j_cand = float(task_eval_fns[tk](sim_jit(u_oracle)))
+                    if j_cand - j_base > 1e-9:
+                        eff_step = cand_step
+                        j_oracle = j_cand
+                        break
+                    if scale == 1.0:
+                        j_oracle = j_cand
+            gt_cache[(*tk, pname)] = (j_base, g_true, j_oracle, eff_step)
 
     # 4. Fit all surrogates and score Forward NLL + 3-task multi-state Gradient Alignment
+    from benchmarks.worlds.eval import _model_seed
+
     master_key = jax.random.key(seed)
     model_results: dict[str, Any] = {}
-    for m_idx, mname in enumerate(models):
-        init_key, fit_key = jax.random.split(jax.random.fold_in(master_key, m_idx), 2)
+    for mname in models:
+        init_key, fit_key = jax.random.split(
+            jax.random.fold_in(master_key, _model_seed(mname)), 2
+        )
         model = surrogates.make(
             mname,
             n_zones,
@@ -557,6 +597,13 @@ def run_gradient_alignment_benchmark(
             return jax.vmap(lambda dy: pullback(dy)[0])(dys)
 
         surr_y_jit = eqx.filter_jit(_surr_y)
+        if jacobian_dir is not None:
+            save_derivatives(Path(jacobian_dir), mname, surr_y_jit, _surr_vjp_batch)
+            model_results[mname] = {
+                "fit_s": round(t_fit, 2),
+                "forward_nll": round(test_nll, 5),
+            }
+            continue
         surr_g_cache: dict[tuple[str, str, int, str], np.ndarray] = {}
         for pname, _cond, u_np in probe_specs:
             u_j = jnp.asarray(u_np)
@@ -572,7 +619,7 @@ def run_gradient_alignment_benchmark(
         for task in tasks:
             per_decoder: dict[str, Any] = {}
             for dec in decoders:
-                cond_buckets: dict[str, list[dict[str, float]]] = {
+                cond_buckets: dict[str, list[dict[str, float | None]]] = {
                     "id": [],
                     "ood_site": [],
                 }
@@ -580,12 +627,12 @@ def run_gradient_alignment_benchmark(
                     tk = (task, dec, s_idx)
                     for pname, cond, u_np in probe_specs:
                         g_surr = surr_g_cache[(*tk, pname)]
-                        j_base, g_true, j_oracle = gt_cache[(*tk, pname)]
+                        j_base, g_true, j_oracle, eff_step = gt_cache[(*tk, pname)]
                         ns = float(np.linalg.norm(g_surr))
                         if ns > 1e-12:
                             u_step = jnp.clip(
                                 jnp.asarray(u_np)
-                                + step_size
+                                + eff_step
                                 * jnp.asarray(g_surr / ns, dtype=jnp.float32),
                                 0.0,
                                 3.0,
@@ -603,14 +650,32 @@ def run_gradient_alignment_benchmark(
                             )
                         )
 
-                def _agg(rows: list[dict[str, float]]) -> dict[str, float]:
+                def _agg(rows: list[dict[str, float | None]]) -> dict[str, Any]:
+                    valid_t = [
+                        float(r["one_step_transfer"])
+                        for r in rows
+                        if r["one_step_transfer"] is not None
+                    ]
                     return {
-                        k: round(float(np.mean([r[k] for r in rows])), 4)
-                        for k in (
-                            "grad_cosine",
-                            "sign_agreement",
-                            "first_order_transfer",
-                        )
+                        "grad_cosine": round(
+                            float(
+                                np.mean([float(r["grad_cosine"] or 0.0) for r in rows])
+                            ),
+                            4,
+                        ),
+                        "sign_agreement": round(
+                            float(
+                                np.mean(
+                                    [float(r["sign_agreement"] or 0.0) for r in rows]
+                                )
+                            ),
+                            4,
+                        ),
+                        "one_step_transfer": (
+                            round(float(np.mean(valid_t)), 4) if valid_t else None
+                        ),
+                        "n_valid_transfer": len(valid_t),
+                        "n_probes": len(rows),
                     }
 
                 all_rows = cond_buckets["id"] + cond_buckets["ood_site"]
@@ -641,6 +706,19 @@ def run_gradient_alignment_benchmark(
         "elapsed_s": round(time.perf_counter() - t_start, 2),
         "models": model_results,
     }
+    if jacobian_dir is not None:
+        report.update(
+            seed=seed,
+            steps=steps,
+            context=context,
+            learning_rate=learning_rate,
+            stimuli={
+                name: {"split": cond, "input": u.tolist()}
+                for name, cond, u in probe_specs
+            },
+            task_keys=task_keys_ordered,
+        )
+        output_path = Path(jacobian_dir) / "manifest.json"
     if output_path is not None:
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)

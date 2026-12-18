@@ -2,10 +2,11 @@
 
 The `livn` benchmarks evaluate neural population dynamics models on biophysically grounded, multi-compartmental networks simulated in `livn`. Every world pairs a continuous `30 s` probed session with **counterfactual branches** forked from identical microscopic biophysical states under unseen perturbations — enabling causal evaluations that are physically impossible on real biological recordings.
 
-## Benchmark Suite
+## Evaluating models
 
-- **[Forecasting](/benchmarks/dynamics)** — Offline forward forecasting, counterfactual intervention contrast (in-distribution, unseen spatial site, and 2× dose), observation robustness (50% channel dropout / spike thinning), and interactive 25-world baseline results.
-- **[Control](/benchmarks/gymnasium)** — Differentiable surrogate gradient alignment across three continuous-control tasks (`Pendulum-v1`, `MountainCarContinuous-v0`, `Reacher-2D`) using `livn`'s `diffrax` backend, plus standardized live `GymnasiumEnv` wrapping.
+The [forecasting benchmark](/benchmarks/dynamics) compares seven baselines across all 25 worlds. Explore how well each model forecasts activity, predicts the effect of stimulating a new site or doubling the dose, and handles 50% channel dropout or spike thinning.
+
+For custom closed-loop experiments, the [Gymnasium example](/benchmarks/gymnasium) shows how to run a monolayer world as a live environment.
 
 ## Explore the Worlds
 
@@ -28,20 +29,23 @@ Use the explorer below to inspect each circuit's 3D spatial layout, stimulation 
 
 ## Quickstart
 
-Install the `benchmarks` workspace package from a `livn` checkout (`uv sync --package benchmarks --extra optimization`), then browse and filter worlds lazily with `benchmarks.worlds.catalog` (defaulting to the public Hugging Face bucket `hf://buckets/livn-org/worlds`).
+Install the `benchmarks` workspace package from a `livn` checkout (`uv sync --package benchmarks`), then browse and filter worlds lazily with `benchmarks.worlds.catalog` (defaulting to the public Hugging Face bucket `hf://buckets/livn-org/worlds` with `components="spikes"`). Pass `components="all"` if you need intracellular `voltage.zarr`, `currents.zarr` or IPC.
 
 ```python
 from benchmarks.worlds import catalog
 
-# Filter by circuit, dynamical regime, or actuation modality
-cat = catalog()
-world = cat.query("regime == 'bursty' and actuation == 'optical'").first()
+# Filter by circuit, dynamical regime, actuation modality, or stability
+cat = catalog()  # use catalog(components="all") for voltage, currents, or IPC
+world = cat.query("regime == 'bursty' and actuation == 'optical' and stable").first()
+
+# stable filters out E3I_irregular_loc595_chr2, E_bursty_loc1481_chr2, and E_irregular_loc1251_chr2
+#  which exhibit non-stationary firing-rate drift
 
 # Open the logged session and counterfactual branches as livn Recordings
 logged = world.logged()
 quiet_branches = world.branch("quiet")
 ood_site_branches = world.branch("ood_site")
 
-# Or instantiate the underlying biophysical simulator directly
+# Or instantiate the underlying biophysical simulator directly (22 monolayer worlds)
 env = world.env()
 ```

@@ -16,7 +16,7 @@ const optimizationSidebar = [
         items: [
             { text: "Worlds", link: "/benchmarks/" },
             { text: "Forecasting", link: "/benchmarks/dynamics" },
-            { text: "Control", link: "/benchmarks/gymnasium" },
+            { text: "Gymnasium example", link: "/benchmarks/gymnasium" },
         ],
     },
 ];
