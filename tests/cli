@@ -110,9 +110,13 @@ RSF_NAMES='electrode_coordinates_um|coordinates_um|output_radius_um|min_distance
 UNIT_SUFFIX_ALLOW="(_per_ms|_per_um|:($RSF_NAMES))\$"
 unit_suffix_check() {
   local hits
-  hits=$(grep -rnoE --include='*.py' \
-      '\b[A-Za-z_][A-Za-z0-9_]*_(ms|um|mV|mv|nA|uS|mM|hz|Hz|nm|deg|MS|UM|HZ)\b' \
-      "$PROJECT_DIR/src" "$PROJECT_DIR/benchmarks" | grep -vE "$UNIT_SUFFIX_ALLOW" || true)
+  hits=$(git -C "$PROJECT_DIR" ls-files -z --cached --others --exclude-standard -- 'src/*.py' 'src/**/*.py' 'benchmarks/*.py' 'benchmarks/**/*.py' \
+      | while IFS= read -r -d '' f; do
+          if [[ -f "$PROJECT_DIR/$f" ]]; then printf '%s\0' "$PROJECT_DIR/$f"; fi
+        done \
+      | xargs -0 grep -HnoE \
+          '\b[A-Za-z_][A-Za-z0-9_]*_(ms|um|mV|mv|nA|uS|mM|hz|Hz|nm|deg|MS|UM|HZ)\b' \
+      | grep -vE "$UNIT_SUFFIX_ALLOW" || true)
   if [[ -n "$hits" ]]; then
     echo "Names in src/ or benchmarks/ that spell out a default unit (see docs/guide/concepts/units.md):"
     echo "$hits"
