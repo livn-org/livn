@@ -143,6 +143,45 @@ def score_model(model, history, actions, observations):
     )
 
 
+def validation_nll_array(model, val_batch):
+    horizon = int(val_batch.actions.shape[1])
+    n_channels = int(val_batch.observations.shape[-1])
+    scores = jax.vmap(lambda h, a, y, m=model: score_model(m, h, a, y))(
+        val_batch.history, val_batch.actions, val_batch.observations
+    )
+    return -jnp.mean(scores) / (horizon * n_channels)
+
+
+def _sha256_file(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def resolve_effective_fit_config(
+    model: Any,
+    *,
+    learning_rate: float = 1e-2,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    resolved_kwargs = dict(kwargs)
+    eff_lr = float(learning_rate)
+    if hasattr(model, "fit_spec"):
+        for name, value in model.fit_spec().items():
+            if name == "max_learning_rate":
+                eff_lr = min(eff_lr, float(value))
+            else:
+                resolved_kwargs.setdefault(name, value)
+    return {
+        "learning_rate": eff_lr,
+        "kwargs": resolved_kwargs,
+    }
+
+
 def fit_model(
     model,
     batch,
@@ -154,34 +193,54 @@ def fit_model(
     val_batch=None,
     eval_every=25,
     observer=None,
+    compute_tracker: Any = None,
     **kwargs,
 ):
     import dataclasses
+    import os
 
     import equinox as eqx
     import optax
 
     from livn.optimization.fit import fit
-    from livn.optimization.train import Best, Callback, Validate
+    from livn.optimization.train import (
+        Best,
+        Callback,
+        EqxCheckpointer,
+        Validate,
+    )
 
-    if hasattr(model, "fit_spec"):
-        for name, value in model.fit_spec().items():
-            if name == "max_learning_rate":
-                learning_rate = min(learning_rate, float(value))
-            else:
-                kwargs.setdefault(name, value)
+    eff_cfg = resolve_effective_fit_config(
+        model,
+        learning_rate=learning_rate,
+        **kwargs,
+    )
+    learning_rate = eff_cfg["learning_rate"]
+    kwargs = eff_cfg["kwargs"]
 
+    resume = bool(kwargs.pop("resume", True))
+    kwargs["resume"] = resume
+
+    if "checkpoint" in kwargs and kwargs["checkpoint"] is not None:
+        kwargs["checkpoint"] = EqxCheckpointer.normalize(kwargs["checkpoint"])
     ckpt_obj = kwargs.get("checkpoint")
-    ckpt_dir = getattr(ckpt_obj, "directory", None) or getattr(ckpt_obj, "root", None)
+    ckpt_dir = (
+        Path(ckpt_obj.directory)
+        if ckpt_obj is not None and hasattr(ckpt_obj, "directory")
+        else None
+    )
+
     best_holder: dict[str, Any] = {
         "model": model,
         "loss": float("inf"),
         "state": None,
         "step": None,
+        "filename": None,
+        "sha256": None,
+        "run_config": None,
     }
+    val_cb = None
     if val_batch is not None:
-        horizon = int(val_batch.actions.shape[1])
-        n_channels = int(val_batch.observations.shape[-1])
         is_ensemble = hasattr(model, "fit_batch") and hasattr(model, "members")
 
         def _reconstruct(state):
@@ -192,35 +251,40 @@ def fit_model(
 
         def _val_fn(state):
             cand = _reconstruct(state)
-            scores = jax.vmap(lambda h, a, y, m=cand: score_model(m, h, a, y))(
-                val_batch.history, val_batch.actions, val_batch.observations
-            )
-            val_nll = float(-jnp.mean(scores) / (horizon * n_channels))
+            val_nll = float(validation_nll_array(cand, val_batch))
             if observer is not None:
                 observer(int(state.step), cand, val_nll, state)
             return {"nll": val_nll}
-
-        def _best_ckpt_path():
-            if ckpt_dir is None:
-                return None
-            return Path(ckpt_dir) / "_fit_model_best.eqx"
 
         def _on_improve(step, value, state):
             del step
             val = float(value)
             if not np.isfinite(val):
                 return
+            completed_step = int(state.step)
             cand = _reconstruct(state)
             best_holder["model"] = cand
             best_holder["loss"] = val
             best_holder["state"] = (
                 dataclasses.replace(state) if dataclasses.is_dataclass(state) else state
             )
-            best_holder["step"] = int(state.step)
-            bp = _best_ckpt_path()
-            if bp is not None:
-                bp.parent.mkdir(parents=True, exist_ok=True)
-                eqx.tree_serialise_leaves(bp, cand)
+            best_holder["step"] = completed_step
+            best_holder["run_config"] = (
+                dict(compute_tracker.run_config)
+                if compute_tracker is not None and compute_tracker.run_config
+                else None
+            )
+            if ckpt_dir is not None and jax.process_index() == 0:
+                ckpt_dir.mkdir(parents=True, exist_ok=True)
+                tmp = ckpt_dir / f"_fit_model_best_step_{completed_step:08d}.tmp"
+                eqx.tree_serialise_leaves(tmp, cand)
+                digest = _sha256_file(tmp)
+                rel_name = (
+                    f"_fit_model_best_step_{completed_step:08d}_{digest[:12]}.eqx"
+                )
+                os.replace(tmp, ckpt_dir / rel_name)
+                best_holder["filename"] = rel_name
+                best_holder["sha256"] = digest
 
         class _BestPersist(Callback):
             def state_dict(self):
@@ -229,15 +293,66 @@ def fit_model(
                 return {
                     "step": int(best_holder["step"]),
                     "loss": float(best_holder["loss"]),
+                    "filename": best_holder["filename"],
+                    "sha256": best_holder["sha256"],
+                    "run_config": best_holder["run_config"],
                 }
 
             def load_state_dict(self, d):
-                bp = _best_ckpt_path()
-                if bp is not None and bp.is_file():
-                    best_holder["model"] = eqx.tree_deserialise_leaves(bp, model)
-                    best_holder["step"] = int(d["step"])
-                    best_holder["loss"] = float(d["loss"])
-                    best_holder["state"] = None
+                if not isinstance(d, dict) or "step" not in d or "loss" not in d:
+                    raise RuntimeError(
+                        "Best checkpoint recovery failed (malformed_best_state): "
+                        "missing step or loss in _BestPersist state"
+                    )
+                rel_name = d.get("filename")
+                expected_sha = d.get("sha256")
+                if not rel_name or not expected_sha:
+                    raise RuntimeError(
+                        "Best checkpoint recovery failed (missing_best_reference): "
+                        "saved winner metadata lacks filename or sha256 digest"
+                    )
+                if Path(str(rel_name)).name != str(rel_name):
+                    raise RuntimeError(
+                        f"Best checkpoint recovery failed (invalid_best_filename): {rel_name!r}"
+                    )
+                if ckpt_dir is None:
+                    raise RuntimeError(
+                        "Best checkpoint recovery failed (missing_checkpoint_dir): "
+                        "cannot locate saved winner without a checkpoint directory"
+                    )
+                saved_cfg = d.get("run_config")
+                curr_cfg = (
+                    compute_tracker.run_config
+                    if compute_tracker is not None and compute_tracker.run_config
+                    else None
+                )
+                if (
+                    saved_cfg is not None
+                    and curr_cfg is not None
+                    and saved_cfg != curr_cfg
+                ):
+                    raise RuntimeError(
+                        "Best checkpoint recovery failed (stale_best_checkpoint): "
+                        "run_config mismatch"
+                    )
+                bp = ckpt_dir / str(rel_name)
+                if not bp.is_file():
+                    raise RuntimeError(
+                        f"Best checkpoint recovery failed (missing_best_checkpoint): {bp} not found"
+                    )
+                actual_sha = _sha256_file(bp)
+                if actual_sha != expected_sha:
+                    raise RuntimeError(
+                        f"Best checkpoint recovery failed (corrupt_best_checkpoint): "
+                        f"digest mismatch for {rel_name} ({actual_sha[:12]} != {str(expected_sha)[:12]})"
+                    )
+                best_holder["model"] = eqx.tree_deserialise_leaves(bp, model)
+                best_holder["step"] = int(d["step"])
+                best_holder["loss"] = float(d["loss"])
+                best_holder["filename"] = str(rel_name)
+                best_holder["sha256"] = str(expected_sha)
+                best_holder["run_config"] = saved_cfg
+                best_holder["state"] = None
 
         val_cb = Validate(_val_fn, every=eval_every, start=True)
         best_cb = Best(
@@ -251,7 +366,39 @@ def fit_model(
         ]
         kwargs["callbacks"] = callbacks
 
+    if compute_tracker is not None:
+        compute_tracker.bind_fit(
+            model=model,
+            train_batch=batch,
+            val_batch=val_batch,
+            steps_budget=steps,
+            learning_rate=learning_rate,
+            validate_cb=val_cb,
+            val_fn=validation_nll_array if val_batch is not None else None,
+            val_args=(model, val_batch) if val_batch is not None else (),
+            checkpoint=ckpt_obj,
+            resume=resume,
+        )
+
+        kwargs["callbacks"] = [*list(kwargs.pop("callbacks", ())), compute_tracker]
+        kwargs["analyze"] = compute_tracker.analyze
+
     def _restore_best(res):
+        if compute_tracker is not None:
+            if val_batch is not None and not compute_tracker.incomplete_accounting:
+                hist_step, _ = compute_tracker.earliest_scheduled_winner()
+                if best_holder["step"] != hist_step:
+                    raise RuntimeError(
+                        "Best checkpoint recovery failed (winner_history_mismatch): "
+                        f"persisted winner step {best_holder['step']} != scheduled history winner {hist_step}"
+                    )
+            compute_tracker.selected_step_from_best = (
+                int(best_holder["step"])
+                if best_holder["step"] is not None
+                else (
+                    None if val_batch is not None else compute_tracker.completed_steps
+                )
+            )
         if (
             val_batch is None
             or best_holder["step"] is None

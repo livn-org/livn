@@ -710,9 +710,45 @@ class EqxCheckpointer:
     def callback_states(self, step: int) -> dict:
         return ((self.manifest() or {}).get("callbacks") or {}).get(str(int(step)), {})
 
+    def update_callback_states(self, step: int, callbacks: dict) -> None:
+        import jax
+
+        if jax.process_index() != 0:
+            return
+        step_int = int(step)
+        if not self._path(step_int).is_file():
+            raise FileNotFoundError(
+                f"Cannot update callback states: checkpoint file {self._path(step_int)} does not exist"
+            )
+        manifest = self.manifest()
+        if manifest is None:
+            kept = self.steps()
+            manifest = {
+                "latest": kept[-1] if kept else step_int,
+                "steps": kept,
+                "document": self.document,
+            }
+        raw_states = manifest.get("callbacks")
+        states: dict[str, Any] = (
+            dict(raw_states) if isinstance(raw_states, dict) else {}
+        )
+        states[str(step_int)] = callbacks
+        kept = self.steps()
+        states = {k: v for k, v in states.items() if int(k) in kept}
+        manifest["callbacks"] = states
+        tmp = self.directory / "manifest.json.tmp"
+        tmp.write_text(json.dumps(manifest, indent=2))
+        os.replace(tmp, self.directory / "manifest.json")
+
     def manifest(self) -> dict | None:
         path = self.directory / "manifest.json"
         return json.loads(path.read_text()) if path.is_file() else None
+
+    @classmethod
+    def normalize(cls, checkpoint):
+        if isinstance(checkpoint, (str, Path)):
+            return cls(checkpoint)
+        return checkpoint
 
 
 def initialize(comm=None) -> None:

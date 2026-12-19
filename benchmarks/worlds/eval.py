@@ -21,6 +21,12 @@ from benchmarks.evaluation import (
     score_predictions,
 )
 from benchmarks.evaluation import decision_metrics as _eval_decision_metrics
+from benchmarks.worlds.compute import ComputeTracker, build_compute_record
+from benchmarks.worlds.inputs import (
+    align_branch_inputs,
+    record_branch_stream,
+    worlds_scale,
+)
 from benchmarks.worlds.models import (
     ForecastBatch,
     History,
@@ -29,6 +35,7 @@ from benchmarks.worlds.models import (
     score_model,
 )
 from livn.optimization import surrogates
+from livn.optimization.fit import parameter_summary
 
 
 def decision_metrics(contrasts: dict[str, dict[str, float]]) -> dict[str, float]:
@@ -231,6 +238,7 @@ def evaluate_world(
     degradation: str = "none",
     train_budget: float | None = None,
     checkpoint_dir: str | Path | None = None,
+    profile_compute: bool = False,
     seed: int = 0,
 ) -> dict[str, Any]:
     from benchmarks.worlds.catalog import World
@@ -257,14 +265,10 @@ def evaluate_world(
         if logged_series.ids is not None
         else list(range(obs.shape[-1]))
     )
-    act = livn.data.bin_inputs(
-        logged_rec,
-        bin_size,
-        spatial=True,
-        bounds=grid.bounds,
-        start=warmup,
-        modality=w.entry.actuation,
-    )
+    logged_inputs = livn.data.bin_inputs(logged_rec, bin_size, start=warmup)
+    scale = worlds_scale(logged_inputs, expected_actuation=w.entry.actuation)
+    assert grid.bounds is not None
+    act = logged_inputs.spatial(grid.bounds, scale=scale)
     n_obs_channels = obs.shape[-1]
 
     n_total = len(obs)
@@ -289,6 +293,10 @@ def evaluate_world(
         test_obs, test_act, context=context, horizon=horizon, stride=2
     )
 
+    grid_bounds = grid.bounds
+    if grid_bounds is None:
+        raise ValueError(f"World {w.id!r} spatial grid has no bounds")
+
     snaps_by_t: dict[float, dict[str, dict[str, Any]]] = {}
     for row in w.branches().to_dict("records"):
         t_snap = float(row["snapshot_t"])
@@ -299,33 +307,29 @@ def evaluate_world(
             .values,
             dtype=np.float32,
         ).T
-        b_act = livn.data.bin_inputs(
-            b_rec,
-            bin_size,
-            spatial=True,
-            bounds=grid.bounds,
-            modality=w.entry.actuation,
+        b_inputs = align_branch_inputs(
+            livn.data.bin_inputs(b_rec, bin_size),
+            logged_inputs,
+            role=str(row["role"]),
+            branch_name=str(row["name"]),
         )
         snap_bucket = snaps_by_t.setdefault(t_snap, {})
-        entry = snap_bucket.setdefault(
-            str(row["name"]),
-            {
-                "role": str(row["role"]),
-                "actions": b_act,
-                "totals": [],
-                "by_stream": {},
-                "obs": [],
-            },
+        bname = str(row["name"])
+        default_sid = len(snap_bucket[bname]["totals"]) if bname in snap_bucket else 0
+        stream_id = int(row.get("noise_stream", default_sid))
+        entry = record_branch_stream(
+            snap_bucket,
+            branch_name=bname,
+            role=str(row["role"]),
+            aligned_inputs=b_inputs,
+            stream_id=stream_id,
+            t_snap=t_snap,
+            encode_fn=lambda bi: bi.spatial(grid_bounds, scale=scale),
         )
         tot_val = float(b_obs.sum())
-        stream_id = int(row.get("noise_stream", len(entry["totals"])))
-        if stream_id in entry["by_stream"]:
-            raise ValueError(
-                f"Duplicate simulator stream_id={stream_id} at t={t_snap:g} for branch {row['name']!r}"
-            )
-        entry["totals"].append(tot_val)
-        entry["by_stream"][stream_id] = tot_val
-        entry["obs"].append(b_obs)
+        entry.setdefault("totals", []).append(tot_val)
+        entry.setdefault("by_stream", {})[stream_id] = tot_val
+        entry.setdefault("obs", []).append(b_obs)
 
     snap_times = sorted(snaps_by_t)
     snap_histories: dict[float, History] = {}
@@ -436,11 +440,22 @@ def evaluate_world(
             )
 
         t0 = time.perf_counter()
+        compute_tracker: ComputeTracker | None = (
+            ComputeTracker(config={"world": w.id}) if profile_compute else None
+        )
+        compute_status: str | None = None
+        compute_reason: str | None = None
         if not should_fit:
             best_dev = _batch_nll(
                 model, dev_batch, horizon=horizon, n_channels=n_obs_channels
             )
             best_step = 0
+            compute_status = "not_fitted"
+            compute_reason = (
+                "empirical_null"
+                if isinstance(model, surrogates.EmpiricalNull)
+                else "prefitted_instance"
+            )
         elif hasattr(model, "fit") and callable(model.fit):
             fitted = _call_with_accepted_kwargs(
                 model.fit,
@@ -456,6 +471,8 @@ def evaluate_world(
                 model, dev_batch, horizon=horizon, n_channels=n_obs_channels
             )
             best_step = int(getattr(model, "step", steps))
+            compute_status = "unsupported"
+            compute_reason = "custom_model_fit_method"
         else:
             fit_res = fit_model(
                 model,
@@ -465,6 +482,7 @@ def evaluate_world(
                 steps=steps,
                 learning_rate=learning_rate,
                 key=fit_key,
+                compute_tracker=compute_tracker,
             )
             model = fit_res.model
             best_dev = _batch_nll(
@@ -472,6 +490,8 @@ def evaluate_world(
             )
             best_step = int(getattr(getattr(fit_res, "state", None), "step", steps))
         t_fit = time.perf_counter() - t0
+        if compute_tracker is not None and compute_status is None:
+            t_fit = max(0.0, t_fit - compute_tracker.trace_s)
         if checkpoint_dir is not None and isinstance(model, eqx.Module):
             cdir = Path(checkpoint_dir)
             cdir.mkdir(parents=True, exist_ok=True)
@@ -704,9 +724,34 @@ def evaluate_world(
                 state_probe_r2 = round(_ridge_probe_r2(tr_feat, tr_v, te_feat, te_v), 4)
 
         fitted_models[mname] = model
+        n_trainable_params = (
+            0
+            if isinstance(model, surrogates.EmpiricalNull)
+            else (
+                int(parameter_summary(model)["trainable"])
+                if isinstance(model, eqx.Module)
+                else None
+            )
+        )
+        selected_step_for_compute = (
+            getattr(compute_tracker, "selected_step_from_best", best_step)
+            if compute_tracker is not None
+            else best_step
+        )
+        compute_rec = build_compute_record(
+            compute_tracker,
+            fit_s=t_fit,
+            n_trainable_params=n_trainable_params,
+            steps_budget=steps,
+            eval_every=eval_every,
+            selected_step=selected_step_for_compute,
+            status_override=compute_status,
+            reason_override=compute_reason,
+        )
         results[mname] = {
             "fit_s": round(t_fit, 2),
             "best_step": best_step,
+            "compute": compute_rec,
             "dev_nll_per_bin_ch": round(best_dev, 5),
             "test_nll_per_bin_ch": round(test_nll, 5),
             "dev_nll_raw": float(best_dev),
@@ -779,6 +824,7 @@ def evaluate_world(
         "degradation": degradation,
         "kept_channels": kept_channels,
         "n_populated_channels": int(np.sum(obs.sum(axis=0) > 0)),
+        "steps_budget": int(steps),
         "train_budget": (
             float(i_train_end * bin_size)
             if train_budget is not None
@@ -818,6 +864,11 @@ def main() -> None:
     )
     parser.add_argument("--world-dir", required=True)
     parser.add_argument("--steps", type=int, default=200)
+    parser.add_argument(
+        "--profile-compute",
+        action="store_true",
+        help="Trace estimated algorithmic update/validation FLOPs (opt-in)",
+    )
     parser.add_argument("--n-samples", type=int, default=32)
     parser.add_argument(
         "--degradation",
@@ -846,6 +897,7 @@ def main() -> None:
         degradation=args.degradation,
         train_budget=args.train_budget,
         checkpoint_dir=args.checkpoint_dir,
+        profile_compute=args.profile_compute,
     )
     print(json.dumps(report, indent=2), flush=True)
     if args.output:

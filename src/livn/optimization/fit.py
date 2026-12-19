@@ -5,7 +5,6 @@ import inspect
 import itertools
 import operator
 from collections.abc import Callable, Collection
-from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
 import equinox as eqx
@@ -163,7 +162,8 @@ class _Optax:
                 ok,
             )
 
-        self._step = _compile(one, 2, vmap_axes, jit)
+        self._pure_step = _compile(one, 2, vmap_axes, jit=False)
+        self._step = eqx.filter_jit(self._pure_step) if jit else self._pure_step
         self._init = eqx.filter_vmap(self.tx.init) if vmap_axes else self.tx.init
 
     def init(self, raw, args):
@@ -702,6 +702,7 @@ def fit(
     key=None,
     jit: bool = True,
     accept=None,
+    analyze: Callable[[dict[str, Any]], None] | None = None,
 ) -> Fit:
     """Fit a pytree by gradient descent.
 
@@ -791,6 +792,12 @@ def fit(
             vmapped per problem when ``batched``). When it is false the update is dropped: the
             parameters and optimizer state stay as they were and ``stepped`` is ``False`` for that
             step. Not supported with an optimistix minimiser.
+        analyze: optional ``callable(info)`` invoked once after parameter selection and optimizer
+            initialization, before checkpoint restoration or callbacks run. Receives a dict with
+            ``supported: True`` and the post-vmap pure ``update_fn``, ``raw``, ``opt_state``,
+            ``static``, ``batch``, ``key``, ``batched``, and ``n_problems`` for Optax fixed-batch
+            fits, or ``supported: False`` with ``reason`` for optimistix minimizers and non-fixed
+            batch streams.
 
     Returns:
         :class:`Fit`
@@ -921,8 +928,7 @@ def fit(
     def theta_of(r):
         return layout.present(constrain(r))
 
-    if isinstance(checkpoint, (str, Path)):
-        checkpoint = EqxCheckpointer(checkpoint)
+    checkpoint = EqxCheckpointer.normalize(checkpoint)
 
     context = jax.set_mesh(mesh) if mesh is not None else contextlib.nullcontext()
     with context:
@@ -934,6 +940,39 @@ def fit(
         opt_state = stepper.init(
             raw, (static, source.get(0) if source.fixed else None, step_key(0))
         )
+
+        if analyze is not None:
+            if not isinstance(stepper, _Optax):
+                analyze(
+                    {
+                        "supported": False,
+                        "reason": "optimistix_minimiser",
+                        "stepper": "optimistix",
+                    }
+                )
+            elif not source.fixed:
+                analyze(
+                    {
+                        "supported": False,
+                        "reason": "non_fixed_batch_stream",
+                        "stepper": "optax",
+                    }
+                )
+            else:
+                analyze(
+                    {
+                        "supported": True,
+                        "stepper": "optax",
+                        "update_fn": stepper._pure_step,
+                        "raw": raw,
+                        "opt_state": opt_state,
+                        "static": static,
+                        "batch": source.get(0),
+                        "key": step_key(0),
+                        "batched": batched,
+                        "n_problems": n_problems,
+                    }
+                )
 
         start = 0
         restored_states: dict = {}
@@ -1006,8 +1045,23 @@ def fit(
                 state = replacement
         raw = state.raw
 
-        if checkpoint is not None and saved != state.step and _finite(raw):
-            _save(checkpoint, state.step, state, callbacks)
+        if checkpoint is not None and _finite(raw):
+            if saved != state.step:
+                _save(checkpoint, state.step, state, callbacks)
+            else:
+                current_states = _collect_callback_states(callbacks)
+                if current_states and current_states != restored_states:
+                    updater = getattr(checkpoint, "update_callback_states", None)
+                    if updater is not None:
+                        updater(state.step, current_states)
+                        if jax.process_count() > 1:
+                            from jax.experimental import multihost_utils
+
+                            multihost_utils.sync_global_devices(
+                                f"fit-checkpoint-meta-{state.step}"
+                            )
+                    elif _takes_callbacks(checkpoint.save):
+                        _save(checkpoint, state.step, state, callbacks)
 
         value, aux = evaluate(raw, args=(static, batch, step_key(state.step)))
         history.record(raw, np.asarray(value, dtype=float), jax.device_get(aux))
@@ -1064,12 +1118,17 @@ def _takes_callbacks(save) -> bool:
     return any(p.name == "callbacks" or p.kind is p.VAR_KEYWORD for p in parameters)
 
 
-def _save(checkpoint, step, state, callbacks=()):
+def _collect_callback_states(callbacks) -> dict:
     states = {}
     for i, callback in enumerate(callbacks):
         got = callback.state_dict()
         if got is not None:
             states[f"{type(callback).__name__}:{i}"] = got
+    return states
+
+
+def _save(checkpoint, step, state, callbacks=()):
+    states = _collect_callback_states(callbacks)
     if states and _takes_callbacks(checkpoint.save):
         checkpoint.save(step, state, callbacks=states)
     else:
