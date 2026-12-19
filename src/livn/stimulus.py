@@ -439,26 +439,10 @@ class Stimulus:
         active = [g for g in range(arr.shape[1]) if _np.any(arr[:, g] != 0.0)]
         if not active:
             return None
-        local_gids = getattr(partition, "local_gids", None)
-        per_group: list[tuple[int, _np.ndarray]] = []
-        for g in active:
-            gids_g = _np.asarray(partition.gids_by_group[g], dtype=_np.int64)
-            if local_gids is not None:
-                gids_g = _np.asarray(
-                    [gid for gid in gids_g.tolist() if gid in local_gids],
-                    dtype=_np.int64,
-                )
-            if len(gids_g) > 0:
-                per_group.append((g, gids_g))
-        if not per_group:
+        all_gids, group_idx = partition.gid_layout(groups=active)
+        if len(all_gids) == 0:
             return None
-        all_gids = _np.concatenate([gids_g for _g, gids_g in per_group])
-        out = _np.zeros((arr.shape[0], len(all_gids)), dtype=_np.float32)
-        offset = 0
-        for g, gids_g in per_group:
-            n_g = len(gids_g)
-            out[:, offset : offset + n_g] = arr[:, g : g + 1]
-            offset += n_g
+        out = arr[:, group_idx].astype(_np.float32, copy=False)
         return cls(
             array=out,
             dt=dt,

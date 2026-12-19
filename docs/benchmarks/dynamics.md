@@ -20,7 +20,7 @@ Explore reference performance of the built-in `livn.optimization.surrogates` bas
 ### Representation
 
 - **Spatial binning:** Cell-level spike trains are binned at `10 ms` resolution into a `4 × 4` spatial grid (`16` channels) derived from each recording's neuron coordinates via `livn.data.group_sources` and `livn.data.bin_spikes`.
-- **Continuous physical stimulus descriptors:** Stimulation inputs are encoded by `livn.data.bin_inputs(..., spatial=True, modality=world.entry.actuation)` into a continuous 3-D vector `(x, y, amplitude)` per `10 ms` bin rather than one-hot site indices. Every surrogate receives this exact `[T, 3]` action stream alongside the `[T, 16]` binned spike counts.
+- **Continuous physical stimulus descriptors:** Stimulation inputs are read via `inputs = livn.data.bin_inputs(rec, bin_size, start=warmup)` and encoded by `inputs.spatial(grid.bounds, scale=worlds_scale(inputs))` into a continuous 3-D vector `(x, y, amplitude)` per `10 ms` bin rather than one-hot site indices. Every surrogate receives this exact `[T, 3]` action stream alongside the `[T, 16]` binned spike counts.
 - **Strict chronological splitting:** After discarding the initial warmup (`1 s` for monolayers, `2 s` for CA1), each `30 s` logged recording is split chronologically into 65% train / 15% validation / 20% test *before* sliding-window construction (`100 ms` context → `100 ms` horizon, stride `2`) so there is zero temporal overlap across splits.
 
 ::: details How `(x, y, amplitude)` is constructed

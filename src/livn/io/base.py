@@ -1119,10 +1119,40 @@ class Partition:
     def local(self, env) -> Partition:
         """Return a copy annotated with ``env``'s rank-local GIDs."""
         cells = getattr(env, "cells", None)
-        if not cells:
+        if cells is None:
             return self
         gids = frozenset(int(g) for pop_cells in cells.values() for g in pop_cells)
         return dataclasses.replace(self, local_gids=gids)
+
+    def gid_layout(
+        self,
+        *,
+        groups: Any = None,
+        local_gids: frozenset[int] | set[int] | None = None,
+    ) -> tuple[_np.ndarray, _np.ndarray]:
+        n_groups = int(self.n_groups)
+        target_groups = range(n_groups) if groups is None else groups
+        eff_local = self.local_gids if local_gids is None else local_gids
+        gid_chunks: list[_np.ndarray] = []
+        grp_chunks: list[_np.ndarray] = []
+        for g in target_groups:
+            gi = int(g)
+            if gi < 0 or gi >= n_groups or gi not in self.gids_by_group:
+                raise ValueError(
+                    f"Invalid partition group index {gi!r} for n_groups={n_groups}"
+                )
+            gids_g = _np.asarray(self.gids_by_group[gi], dtype=_np.int64).ravel()
+            if eff_local is not None:
+                gids_g = _np.asarray(
+                    [gid for gid in gids_g.tolist() if gid in eff_local],
+                    dtype=_np.int64,
+                )
+            if len(gids_g) > 0:
+                gid_chunks.append(gids_g)
+                grp_chunks.append(_np.full(len(gids_g), gi, dtype=_np.int64))
+        if not gid_chunks:
+            return _np.empty(0, dtype=_np.int64), _np.empty(0, dtype=_np.int64)
+        return _np.concatenate(gid_chunks), _np.concatenate(grp_chunks)
 
     @classmethod
     def from_labels(cls, gids, labels) -> Partition:

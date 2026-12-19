@@ -10,6 +10,8 @@ if TYPE_CHECKING:
     from livn.run import Events, Run
 
 __all__ = [
+    "BinnedInputs",
+    "Bounds",
     "Missing",
     "Recording",
     "bin_inputs",
@@ -271,6 +273,8 @@ def store(run: Run | None, path: str | os.PathLike, *, backend: str = "rsf", **k
 
 
 from livn.data.transforms import (  # noqa: E402
+    BinnedInputs,
+    Bounds,
     bin_inputs,
     bin_spikes,
     group_sources,

@@ -616,10 +616,7 @@ def _prepare(
         stimulation, stim_events, planned_tables, record_of = _program_records(
             planned_programs, masked, started_at, dt, channel_devices
         )
-    cited = [i for i, record in enumerate(stimulation) if "kind" in record]
-    if cited:
-        cite = {"record": cited[0]} if len(cited) == 1 else {"records": cited}
-        simulation["stimulus"] = {**(simulation["stimulus"] or {}), **cite}
+    apply_stimulation_references(simulation, stimulation)
 
     run_extras: dict[str, Any] = {}
     if projected is not None:
@@ -762,6 +759,57 @@ def _prepare(
     }
 
 
+def apply_stimulation_references(
+    simulation: dict[str, Any],
+    stimulation: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Attach stimulation record references to a ``simulation.json`` mapping in-place."""
+    cited = [
+        i
+        for i, record in enumerate(stimulation)
+        if "kind" in record or _has_partitioned_input(record)
+    ]
+    if cited:
+        cite = {"record": cited[0]} if len(cited) == 1 else {"records": cited}
+        simulation["stimulus"] = {**(simulation.get("stimulus") or {}), **cite}
+    return simulation
+
+
+def write_stimulation_subtree(
+    rsf_root: str | os.PathLike,
+    records: Sequence[Mapping[str, Any]],
+    stim_events: Mapping[str, Any],
+    *,
+    planned: Sequence[Mapping[str, Any] | None] | None = None,
+) -> None:
+    """Write ``rsf/stim_events`` and ``rsf/stimulation/NNNN`` Zarr nodes."""
+    import zarr
+
+    rsf = os.fspath(rsf_root)
+    events = zarr.open_group(os.path.join(rsf, "stim_events"), mode="w")
+    for name in STIM_COLUMNS:
+        column = stim_events[name]
+        if name in ("channel", "timing"):
+            _strings(events, name, column)
+        else:
+            _array(events, name, column)
+    if records:
+        _group_node(os.path.join(rsf, "stimulation"), {})
+        for index, attribute in enumerate(records):
+            node = os.path.join(rsf, "stimulation", f"{index:04d}")
+            _group_node(node, {"stimulation": attribute})
+            plan_entry = planned[index] if planned and index < len(planned) else None
+            if plan_entry is not None:
+                table = zarr.open_group(os.path.join(node, "planned"), mode="w")
+                _array(table, "t_ms", np.asarray(plan_entry["t_ms"], dtype=np.float64))
+                _strings(table, "channel", plan_entry["channel"])
+                _array(
+                    table, "value", np.asarray(plan_entry["value"], dtype=np.float32)
+                )
+                _array(table, "event", np.asarray(plan_entry["event"], dtype=np.uint32))
+                _array(table, "load", np.asarray(plan_entry["load"], dtype=np.uint32))
+
+
 def _write(plan: dict) -> None:
     zarr = _zarr()
 
@@ -871,26 +919,9 @@ def _write(plan: dict) -> None:
     markers = zarr.open_group(os.path.join(rsf, "stim_markers"), mode="w")
     _array(markers, "tick", np.zeros(0, dtype=np.uint64))
     _strings(markers, "channel", [])
-    events = zarr.open_group(os.path.join(rsf, "stim_events"), mode="w")
-    for name in STIM_COLUMNS:
-        column = plan["stim_events"][name]
-        if name in ("channel", "timing"):
-            _strings(events, name, column)
-        else:
-            _array(events, name, column)
-    if plan["stimulation"]:
-        _group_node(os.path.join(rsf, "stimulation"), {})
-        for index, attribute in enumerate(plan["stimulation"]):
-            node = os.path.join(rsf, "stimulation", f"{index:04d}")
-            _group_node(node, {"stimulation": attribute})
-            planned = plan["planned"][index] if plan["planned"] else None
-            if planned is not None:
-                table = zarr.open_group(os.path.join(node, "planned"), mode="w")
-                _array(table, "t_ms", np.asarray(planned["t_ms"], dtype=np.float64))
-                _strings(table, "channel", planned["channel"])
-                _array(table, "value", np.asarray(planned["value"], dtype=np.float32))
-                _array(table, "event", np.asarray(planned["event"], dtype=np.uint32))
-                _array(table, "load", np.asarray(planned["load"], dtype=np.uint32))
+    write_stimulation_subtree(
+        rsf, plan["stimulation"], plan["stim_events"], planned=plan["planned"]
+    )
     dropped = zarr.open_group(os.path.join(rsf, "dropped_spans"), mode="w")
     _array(dropped, "frame_start", np.zeros(0, dtype=np.uint64))
     _array(dropped, "n_frames", np.zeros(0, dtype=np.uint32))
@@ -1099,7 +1130,237 @@ def _delivered(io, given: dict, dt: float, n_frames: int) -> dict:
     inside = rows < len(values)
     series = np.zeros((n_frames, len(ids)), dtype=np.float32)
     series[inside] = values[rows[inside]]
-    return {"ids": ids, "values": series, "source_dt": dt_in, "units": units}
+    return {
+        "ids": ids,
+        "values": series,
+        "source_values": np.asarray(values, dtype=np.float32),
+        "source_dt": dt_in,
+        "units": units,
+    }
+
+
+PARTITIONED_INPUT_SCHEMA = "livn.partitioned_input/1"
+
+
+def _has_partitioned_input(record: Mapping) -> bool:
+    prod = record.get(PRODUCER)
+    return isinstance(prod, Mapping) and "partitioned_input" in prod
+
+
+def encode_partitioned_program(
+    device,
+    values: np.ndarray,
+    *,
+    dt: float,
+    started_at: str,
+    start: float = 0.0,
+    masked: set[str] | tuple[str, ...] = (),
+    spec: Any = None,
+) -> dict[str, Any]:
+    from livn.io import PartitionedInput
+
+    if not isinstance(device, PartitionedInput):
+        raise RSFError(
+            f"encode_partitioned_program requires PartitionedInput, got {type(device).__name__}"
+        )
+    arr = np.asarray(values, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[1] != device.num_channels:
+        raise RSFError(
+            f"partitioned command array has shape {arr.shape}, expected (*, {device.num_channels})"
+        )
+    if not np.all(np.isfinite(arr)):
+        raise RSFError("partitioned command array contains non-finite values")
+    if float(dt) <= 0.0 or not math.isfinite(float(dt)):
+        raise RSFError(f"partitioned source_dt must be finite positive, got {dt!r}")
+
+    n_samples, n_ch = arr.shape
+    changes: list[list[Any]] = []
+    for ch in range(n_ch):
+        prev = 0.0
+        col = arr[:, ch]
+        for t in range(n_samples):
+            val = float(col[t])
+            if val != prev:
+                changes.append([t, ch, val])
+                prev = val
+    changes.sort(key=lambda row: (row[0], row[1]))
+
+    unplaced = bool(set(masked) & {"electrode_positions", "source_positions"})
+    gids_by_group = [
+        np.asarray(device.partition.gids_by_group[g], dtype=np.int64).tolist()
+        for g in range(n_ch)
+    ]
+    payload: dict[str, Any] = {
+        "schema": PARTITIONED_INPUT_SCHEMA,
+        "input_mode": device.input_mode,
+        "units": device.input_units,
+        "channel_ids": list(device.channel_ids),
+        "labels": None if device.labels is None else list(device.labels),
+        "centers": None
+        if (unplaced or device.centers is None)
+        else np.asarray(device.centers, dtype=np.float64).tolist(),
+        "bounds": None if (unplaced or device.bounds is None) else list(device.bounds),
+        "gids_by_group": gids_by_group,
+        "start": float(start),
+        "source_dt": float(dt),
+        "n_samples": int(n_samples),
+        "changes": changes,
+    }
+    livn_meta: dict[str, Any] = {
+        "channels": list(device.channel_ids),
+        "units": device.input_units,
+        "source_dt": float(dt),
+        "stimulus": None if spec is None else _plain(spec),
+        "partitioned_input": payload,
+    }
+    return {"started_at": started_at, PRODUCER: livn_meta}
+
+
+def _checked_real(value: Any, *, field: str, ctx: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise RSFError(
+            f"Damaged partitioned_input{ctx}: field {field!r} must be a real number, "
+            f"got {value!r}"
+        )
+    out = float(value)
+    if not math.isfinite(out):
+        raise RSFError(
+            f"Damaged partitioned_input{ctx}: field {field!r} must be finite, got {value!r}"
+        )
+    return out
+
+
+def _validate_partitioned_payload(
+    payload: Any,
+    *,
+    record_index: int | None = None,
+    source_ids: set[int] | None = None,
+) -> dict[str, Any]:
+    ctx = f" (record {record_index})" if record_index is not None else ""
+    if not isinstance(payload, Mapping):
+        raise RSFError(
+            f"Damaged partitioned_input{ctx}: expected mapping, got {type(payload).__name__}"
+        )
+    schema = payload.get("schema")
+    if schema != PARTITIONED_INPUT_SCHEMA:
+        raise RSFError(
+            f"Unsupported partitioned_input schema{ctx} {schema!r}; expected {PARTITIONED_INPUT_SCHEMA!r}"
+        )
+    input_mode = payload.get("input_mode")
+    if input_mode != "current":
+        raise RSFError(
+            f"Damaged partitioned_input{ctx}: field 'input_mode' must be 'current', "
+            f"got {input_mode!r}"
+        )
+    units = payload.get("units")
+    if units != "nA":
+        raise RSFError(
+            f"Damaged partitioned_input{ctx}: field 'units' must be 'nA', got {units!r}"
+        )
+    cids = payload.get("channel_ids")
+    gids_by_group = payload.get("gids_by_group")
+    if (
+        not isinstance(cids, list)
+        or not isinstance(gids_by_group, list)
+        or len(cids) != len(gids_by_group)
+    ):
+        raise RSFError(
+            f"Damaged partitioned_input{ctx}: channel_ids/gids_by_group mismatch"
+        )
+    if any(not isinstance(c, str) or not c for c in cids):
+        raise RSFError(
+            f"Damaged partitioned_input{ctx}: field 'channel_ids' must contain non-empty strings, got {cids!r}"
+        )
+    if len(set(cids)) != len(cids):
+        raise RSFError(f"Duplicate channel_ids in partitioned_input{ctx}: {cids!r}")
+    n_ch = len(cids)
+
+    labels = payload.get("labels")
+    if labels is not None:
+        if not isinstance(labels, list) or len(labels) != n_ch:
+            raise RSFError(
+                f"Damaged partitioned_input{ctx}: field 'labels' must have length {n_ch}, "
+                f"got {labels!r}"
+            )
+        if any(lbl is not None and not isinstance(lbl, str) for lbl in labels):
+            raise RSFError(
+                f"Damaged partitioned_input{ctx}: field 'labels' elements must be strings or null"
+            )
+
+    centers = payload.get("centers")
+    if centers is not None:
+        if not isinstance(centers, list) or len(centers) != n_ch:
+            raise RSFError(
+                f"Damaged partitioned_input{ctx}: field 'centers' must have length {n_ch}, "
+                f"got {centers!r}"
+            )
+        for col, pt in enumerate(centers):
+            if not isinstance(pt, list) or len(pt) != 2:
+                raise RSFError(
+                    f"Damaged partitioned_input{ctx}: field 'centers[{col}]' must be [x, y], got {pt!r}"
+                )
+            _checked_real(pt[0], field=f"centers[{col}][0]", ctx=ctx)
+            _checked_real(pt[1], field=f"centers[{col}][1]", ctx=ctx)
+
+    bounds = payload.get("bounds")
+    if bounds is not None:
+        if not isinstance(bounds, list) or len(bounds) != 4:
+            raise RSFError(
+                f"Damaged partitioned_input{ctx}: field 'bounds' must have 4 elements, got {bounds!r}"
+            )
+        for i, b in enumerate(bounds):
+            _checked_real(b, field=f"bounds[{i}]", ctx=ctx)
+
+    from livn.io.partitioned import validate_gids_by_group
+
+    try:
+        validated_groups = validate_gids_by_group(gids_by_group)
+    except ValueError as exc:
+        raise RSFError(f"Damaged partitioned_input{ctx}: {exc}") from exc
+    if source_ids is not None:
+        for g, arr in validated_groups.items():
+            unknown = [int(gid) for gid in arr.tolist() if int(gid) not in source_ids]
+            if unknown:
+                raise RSFError(
+                    f"partitioned_input{ctx} group {g} references unknown source GIDs "
+                    f"(first: {unknown[0]})"
+                )
+    n_samples = payload.get("n_samples", -1)
+    if isinstance(n_samples, bool) or not isinstance(n_samples, int) or n_samples < 0:
+        raise RSFError(f"Damaged partitioned_input n_samples{ctx}: {n_samples!r}")
+    source_dt = _checked_real(payload.get("source_dt"), field="source_dt", ctx=ctx)
+    if source_dt <= 0.0:
+        raise RSFError(
+            f"Damaged partitioned_input{ctx}: field 'source_dt' must be positive, got {source_dt!r}"
+        )
+    _checked_real(payload.get("start", 0.0), field="start", ctx=ctx)
+    changes = payload.get("changes")
+    if not isinstance(changes, list):
+        raise RSFError(f"Damaged partitioned_input{ctx}: changes must be a list")
+    last_t = [-1] * n_ch
+    for row in changes:
+        if not isinstance(row, list) or len(row) != 3:
+            raise RSFError(f"Damaged partitioned_input change row{ctx}: {row!r}")
+        raw_t, raw_ch, raw_val = row
+        if (
+            isinstance(raw_t, bool)
+            or not isinstance(raw_t, int)
+            or isinstance(raw_ch, bool)
+            or not isinstance(raw_ch, int)
+        ):
+            raise RSFError(
+                f"partitioned_input indices must be exact ints{ctx}, got {row!r}"
+            )
+        _checked_real(raw_val, field="changes.value", ctx=ctx)
+        t, ch = raw_t, raw_ch
+        if t < 0 or t >= n_samples or ch < 0 or ch >= n_ch:
+            raise RSFError(f"Invalid partitioned_input change entry{ctx}: {row!r}")
+        if t <= last_t[ch]:
+            raise RSFError(
+                f"Non-monotone partitioned_input change on channel {ch}{ctx}: t={t} <= {last_t[ch]}"
+            )
+        last_t[ch] = t
+    return dict(payload)
 
 
 def _livn_scale(kind: str, full_scale: float) -> float:
@@ -1134,11 +1395,27 @@ def _programs(
     A device RSF has no channel object for (a ``LightArray``'s fibres command source power,
     not a fraction of an irradiance at the sample) gets a record without the neutral members.
     """
-    from livn.io import MEA, InputDevices, PatternedLight
+    from livn.io import MEA, InputDevices, PartitionedInput, PatternedLight
 
     if delivered is None:
         return [], _no_events()
     devices = _stimulating_devices(io)
+    if any(isinstance(d, PartitionedInput) for d in devices):
+        if len(devices) > 1:
+            raise RSFError(
+                "mixed PartitionedInput and neutral stimulation devices in one session "
+                "are not supported"
+            )
+        src_vals = delivered.get("source_values", delivered["values"])
+        rec = encode_partitioned_program(
+            devices[0],
+            src_vals,
+            dt=float(delivered["source_dt"]),
+            started_at=started_at,
+            masked=masked,
+            spec=spec,
+        )
+        return [rec], _no_events()
     values = delivered["values"]
     parts = InputDevices._of(devices).split(values) if len(devices) > 1 else [values]
     records, tables = [], []
@@ -1517,7 +1794,7 @@ def _check_event_labels(event_labels, events, what: str) -> dict:
 def _plan_programs(io, programs, dt: float, n_frames: int):
     """Each program's plan and delivered rows, and the delivered input on the frame grid
     over every stimulating channel, in the devices' input units (for the projection)."""
-    from livn.io import MEA, PatternedLight
+    from livn.io import MEA, PartitionedInput, PatternedLight
     from livn.policy import Policy
 
     if isinstance(programs, Mapping) or not isinstance(programs, Sequence):
@@ -1525,6 +1802,11 @@ def _plan_programs(io, programs, dt: float, n_frames: int):
     if not programs:
         raise RSFError("programs is empty; pass None for a session without stimulus")
     devices = _stimulating_devices(io)
+    if any(isinstance(d, PartitionedInput) for d in devices):
+        raise RSFError(
+            "PartitionedInput is not supported with programs=; pass the single-stimulus "
+            "inputs= and inputs_dt= arguments to rsf.store instead"
+        )
     offsets = np.cumsum([0, *(int(d.num_channels) for d in devices)])
     series = np.zeros((n_frames, int(offsets[-1])), dtype=np.float32)
     holding: dict[int, list] = {}
@@ -3470,6 +3752,7 @@ class RsfRecording:
         return self._storage
 
     def _open(self) -> None:
+        self._partitioned_cache = None
         path = self.path
         traces_path = os.path.join(path, "traces.zarr")
         if not _isfile(os.path.join(traces_path, "zarr.json"), storage=self._storage):
@@ -4293,20 +4576,90 @@ class RsfRecording:
         )
         return report
 
+    def _partitioned_programs(self) -> list[tuple[int, dict[str, Any]]]:
+        cacheable = bool(self.finished and not self.growing)
+        cache = getattr(self, "_partitioned_cache", None)
+        if cacheable and cache is not None:
+            return cache
+        sim_sources = (self.simulation or {}).get("sources")
+        source_ids: set[int] | None = None
+        if isinstance(sim_sources, Mapping) and isinstance(
+            sim_sources.get("ids"), list
+        ):
+            source_ids = {int(g) for g in sim_sources["ids"]}
+        out: list[tuple[int, dict[str, Any]]] = []
+        for record in self.stimulation_records():
+            if _has_partitioned_input(record):
+                rec_idx = int(record["index"])
+                payload = _validate_partitioned_payload(
+                    record[PRODUCER]["partitioned_input"],
+                    record_index=rec_idx,
+                    source_ids=source_ids,
+                )
+                n_ch = len(payload["channel_ids"])
+                by_ch: list[tuple[list[int], list[float]]] = [
+                    ([], []) for _ in range(n_ch)
+                ]
+                for t_i, ch_i, val in payload["changes"]:
+                    by_ch[int(ch_i)][0].append(int(t_i))
+                    by_ch[int(ch_i)][1].append(float(val))
+                payload["_indexed_changes"] = [
+                    (np.asarray(ts, dtype=np.int64), np.asarray(vs, dtype=np.float32))
+                    for ts, vs in by_ch
+                ]
+                out.append((rec_idx, payload))
+        if len(out) > 1:
+            raise RSFError(
+                f"{self.path}: multiple partitioned_input records ({len(out)}) are not supported"
+            )
+        if cacheable:
+            self._partitioned_cache = out
+        return out
+
     def stimulus_channels(self) -> list[dict]:
-        """The channels of every record with the neutral members, each the channel object
-        plus its record's ``kind`` and ``index``, once per ``id`` (one id is one shape and one
-        unit in every record that uses it), in order of first appearance: the columns of
-        :meth:`inputs`. For a session livn wrote, the stimulating IO's channels in order."""
+        part_by_idx = dict(self._partitioned_programs())
         seen: dict[str, dict] = {}
         for record in self.stimulation_records():
-            if "kind" not in record:
-                continue
-            for channel in record.get("channels") or ():
-                if isinstance(channel, Mapping) and isinstance(channel.get("id"), str):
+            if "kind" in record:
+                for channel in record.get("channels") or ():
+                    if isinstance(channel, Mapping) and isinstance(
+                        channel.get("id"), str
+                    ):
+                        seen.setdefault(
+                            channel["id"],
+                            {
+                                **channel,
+                                "kind": record["kind"],
+                                "index": record["index"],
+                            },
+                        )
+            elif int(record["index"]) in part_by_idx:
+                payload = part_by_idx[int(record["index"])]
+                cids = payload["channel_ids"]
+                labels = payload.get("labels") or [None] * len(cids)
+                centers = payload.get("centers")
+                for col, cid in enumerate(cids):
+                    ch_id = f"partitioned/{cid}"
+                    if centers is not None and centers[col] is not None:
+                        shape: dict[str, Any] = {
+                            "kind": "point",
+                            "x": float(centers[col][0]),
+                            "y": float(centers[col][1]),
+                        }
+                    else:
+                        shape = {"kind": "unplaced"}
                     seen.setdefault(
-                        channel["id"],
-                        {**channel, "kind": record["kind"], "index": record["index"]},
+                        ch_id,
+                        {
+                            "id": ch_id,
+                            "kind": "partitioned",
+                            "input_mode": payload["input_mode"],
+                            "units": payload["units"],
+                            "full_scale": {"units": payload["units"], "value": 1.0},
+                            "shape": shape,
+                            "label": labels[col],
+                            "index": record["index"],
+                        },
                     )
         return list(seen.values())
 
@@ -4920,6 +5273,8 @@ class RsfRecording:
         multiplies by :meth:`stimulus_full_scales` into livn's quantities: mW/mm2 for light,
         uA for electrodes with cathodic current negative as livn's MEA reads it (the sign
         flips here and nowhere else); it raises when a channel's full scale is unknown.
+        Direct-current :class:`~livn.io.PartitionedInput` channels are stored and returned
+        directly in signed nA regardless of ``physical``.
 
         ``latency=True`` gives the stimulus as it reaches the sample: each channel's edges
         later by the ``latency_ms`` of its current calibration, when one states it
@@ -4929,6 +5284,35 @@ class RsfRecording:
         """
         self._segment(segment)
         start, length = _window(start, length, self._frames)
+        part_progs = self._partitioned_programs()
+        if part_progs:
+            neutral = [r for r in self.stimulation_records() if "kind" in r]
+            if neutral:
+                raise RSFError(
+                    f"{self.path}: mixed partitioned_input and neutral stimulation records are unsupported"
+                )
+            _, payload = part_progs[0]
+            n_ch = len(payload["channel_ids"])
+            out = np.zeros((length, n_ch), dtype=np.float32)
+            if length == 0 or n_ch == 0:
+                return out
+            src_dt = float(payload["source_dt"])
+            start_t = float(payload.get("start", 0.0))
+            n_src = int(payload["n_samples"])
+            t_frames = (
+                np.arange(start, start + length, dtype=np.float64)
+                * 1000.0
+                / float(self.fs)
+            )
+            src_idx = np.floor((t_frames - start_t) / src_dt + 1e-9).astype(np.int64)
+            inside = (src_idx >= 0) & (src_idx < n_src)
+            for ch, (ts_arr, vs_arr) in enumerate(payload["_indexed_changes"]):
+                if not len(ts_arr):
+                    continue
+                k = np.searchsorted(ts_arr, src_idx, side="right") - 1
+                vals = np.where((k >= 0) & inside, vs_arr[np.maximum(k, 0)], 0.0)
+                out[:, ch] = vals
+            return out
         channels, held = self._held_stimulus()
         shifts = np.zeros(len(channels), dtype=np.int64)
         if latency:
@@ -5035,7 +5419,17 @@ class RsfRecording:
         affine as a 2x3 ``[[a, b, tx], [c, d, ty]]`` or a 3x3 matrix, or a 3x3 projective
         one (a camera map, say). A centre maps through it and a radius scales by the square
         root of its local area scale. Electrode contacts are in the map's frame and stay put."""
-        from livn.io import MEA, InputDevices, PatternedLight
+        from livn.io import MEA, InputDevices, PartitionedInput, PatternedLight
+
+        part_progs = self._partitioned_programs()
+        if part_progs:
+            neutral = [r for r in self.stimulation_records() if "kind" in r]
+            if neutral:
+                raise RSFError(
+                    f"{self.path}: mixed partitioned_input and neutral stimulation records are unsupported"
+                )
+            _, payload = part_progs[0]
+            return PartitionedInput.from_dict(payload)
 
         given = None if placement is None else _placement_matrix(placement)
         channels = self.stimulus_channels()
@@ -5261,6 +5655,8 @@ class RsfRecording:
         )
 
     def _device_inputs(self, segment, start, length) -> np.ndarray:
+        if self._partitioned_programs():
+            return self.inputs(segment, start, length, physical=True)
         fractions = self.inputs(segment, start, length)
         scales = self.stimulus_full_scales()
         factor = np.asarray(

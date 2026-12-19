@@ -30,6 +30,7 @@ __all__ = [
     "Step",
     "Stepper",
     "fit",
+    "parameter_summary",
     "select",
     "stack",
 ]
@@ -48,6 +49,22 @@ def select(model, where=None, *, exclude=None, arrays_only=False):
             lambda selected, leaf: selected and id(leaf) not in excluded, mask, model
         )
     return mask
+
+
+def parameter_summary(model, params=None) -> dict[str, int]:
+    """Return ``{'total': ..., 'trainable': ...}`` inexact array element counts."""
+    total = sum(int(x.size) for x in jtu.tree_leaves(model) if eqx.is_inexact_array(x))
+    if params is None:
+        spec = model.fit_spec() if hasattr(model, "fit_spec") else {}
+        params = spec.get("params", eqx.is_inexact_array)
+    target = model.members if hasattr(model, "members") else model
+    layout = _Layout(target, params)
+    trainable = sum(
+        int(layout.leaves[i].size)
+        for i in layout.taken
+        if eqx.is_inexact_array(layout.leaves[i])
+    )
+    return {"total": total, "trainable": trainable}
 
 
 class Step(NamedTuple):

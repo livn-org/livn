@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import jax
@@ -152,6 +153,7 @@ def fit_model(
     objective=None,
     val_batch=None,
     eval_every=25,
+    observer=None,
     **kwargs,
 ):
     import dataclasses
@@ -160,7 +162,7 @@ def fit_model(
     import optax
 
     from livn.optimization.fit import fit
-    from livn.optimization.train import Best, Validate
+    from livn.optimization.train import Best, Callback, Validate
 
     if hasattr(model, "fit_spec"):
         for name, value in model.fit_spec().items():
@@ -169,7 +171,14 @@ def fit_model(
             else:
                 kwargs.setdefault(name, value)
 
-    best_holder: dict[str, Any] = {"model": model, "loss": float("inf"), "state": None}
+    ckpt_obj = kwargs.get("checkpoint")
+    ckpt_dir = getattr(ckpt_obj, "directory", None) or getattr(ckpt_obj, "root", None)
+    best_holder: dict[str, Any] = {
+        "model": model,
+        "loss": float("inf"),
+        "state": None,
+        "step": None,
+    }
     if val_batch is not None:
         horizon = int(val_batch.actions.shape[1])
         n_channels = int(val_batch.observations.shape[-1])
@@ -186,40 +195,82 @@ def fit_model(
             scores = jax.vmap(lambda h, a, y, m=cand: score_model(m, h, a, y))(
                 val_batch.history, val_batch.actions, val_batch.observations
             )
-            return {"nll": float(-jnp.mean(scores) / (horizon * n_channels))}
+            val_nll = float(-jnp.mean(scores) / (horizon * n_channels))
+            if observer is not None:
+                observer(int(state.step), cand, val_nll, state)
+            return {"nll": val_nll}
+
+        def _best_ckpt_path():
+            if ckpt_dir is None:
+                return None
+            return Path(ckpt_dir) / "_fit_model_best.eqx"
 
         def _on_improve(step, value, state):
             del step
             val = float(value)
             if not np.isfinite(val):
                 return
-            best_holder["model"] = _reconstruct(state)
+            cand = _reconstruct(state)
+            best_holder["model"] = cand
             best_holder["loss"] = val
-            best_holder["state"] = state
+            best_holder["state"] = (
+                dataclasses.replace(state) if dataclasses.is_dataclass(state) else state
+            )
+            best_holder["step"] = int(state.step)
+            bp = _best_ckpt_path()
+            if bp is not None:
+                bp.parent.mkdir(parents=True, exist_ok=True)
+                eqx.tree_serialise_leaves(bp, cand)
+
+        class _BestPersist(Callback):
+            def state_dict(self):
+                if best_holder["step"] is None:
+                    return None
+                return {
+                    "step": int(best_holder["step"]),
+                    "loss": float(best_holder["loss"]),
+                }
+
+            def load_state_dict(self, d):
+                bp = _best_ckpt_path()
+                if bp is not None and bp.is_file():
+                    best_holder["model"] = eqx.tree_deserialise_leaves(bp, model)
+                    best_holder["step"] = int(d["step"])
+                    best_holder["loss"] = float(d["loss"])
+                    best_holder["state"] = None
 
         val_cb = Validate(_val_fn, every=eval_every, start=True)
         best_cb = Best(
             monitor="validation.nll", on_improve=_on_improve, validate=val_cb
         )
-        callbacks = [*list(kwargs.pop("callbacks", ())), val_cb, best_cb]
+        callbacks = [
+            *list(kwargs.pop("callbacks", ())),
+            val_cb,
+            best_cb,
+            _BestPersist(),
+        ]
         kwargs["callbacks"] = callbacks
 
     def _restore_best(res):
-        best_state = best_holder["state"]
         if (
             val_batch is None
-            or best_state is None
+            or best_holder["step"] is None
             or not np.isfinite(best_holder["loss"])
         ):
             return res
-        updates: dict[str, Any] = {
-            "model": best_holder["model"],
-            "state": best_state,
-        }
-        if hasattr(res, "theta") and hasattr(best_state, "theta"):
-            updates["theta"] = best_state.theta
-        if hasattr(res, "_internal") and hasattr(best_state, "theta"):
-            updates["_internal"] = best_state.theta
+        best_state = best_holder["state"]
+        updates: dict[str, Any] = {"model": best_holder["model"]}
+        if best_state is not None:
+            updates["state"] = best_state
+            if hasattr(res, "theta") and hasattr(best_state, "theta"):
+                updates["theta"] = best_state.theta
+            if hasattr(res, "_internal") and hasattr(best_state, "theta"):
+                updates["_internal"] = best_state.theta
+        elif hasattr(res, "state") and res.state is not None:
+            if dataclasses.is_dataclass(res.state):
+                updates["state"] = dataclasses.replace(
+                    res.state, step=int(best_holder["step"])
+                )
         return dataclasses.replace(res, **updates)
 
     if hasattr(model, "fit_batch"):

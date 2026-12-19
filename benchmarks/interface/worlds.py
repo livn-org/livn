@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
+from pydantic import PrivateAttr
 
 from livn.types import Capability, Decoding, Encoding, supports
 from livn.utils import P
@@ -107,28 +108,24 @@ class ProbeEncoding(Encoding):
     warmup: float = 1000.0
     seed: int = _SEED
 
-    def __call__(self, env, t_end: int, inputs: Any = None):
-        del inputs
-        if self.actuation == "somatic_current":
-            from livn.io import SpatialPartition
-            from livn.stimulus import Stimulus
-
-            probe_inputs, inputs_dt = _probe_schedule(
-                float(t_end),
-                actuation=self.actuation,
-                warmup=self.warmup,
-                seed=self.seed,
-            )
-            part = SpatialPartition.from_env(
-                env, (2, 2), population="PYR", quantiles=True
-            )
-            return Stimulus.from_partition(part, probe_inputs, dt=inputs_dt)
-        return _probe_policy(
-            float(t_end),
+    def __call__(self, env, t_end: int, inputs: Any = None, decoding: Any = None):
+        del env, inputs
+        duration = float(t_end)
+        policy = _probe_policy(
+            duration,
             actuation=self.actuation,
             warmup=self.warmup,
             seed=self.seed,
         )
+        if isinstance(decoding, BranchingReplay):
+            decoding._bind_probe_policy(
+                policy,
+                actuation=self.actuation,
+                warmup=self.warmup,
+                duration=duration,
+                seed=self.seed,
+            )
+        return policy
 
 
 class BranchingReplay(Decoding):
@@ -151,8 +148,55 @@ class BranchingReplay(Decoding):
     h5_inputs: dict[str, Any] | None = None
     archived_mfr: float | None = None
     extra_world_meta: dict[str, Any] | None = None
+    _bound_probe: dict[str, Any] | None = PrivateAttr(default=None)
+
+    def _expected_inputs_dt(self) -> float:
+        return 0.2 if self.actuation == "electrical" else 1.0
+
+    def _bind_probe_policy(
+        self,
+        policy: Any,
+        *,
+        actuation: str,
+        warmup: float,
+        duration: float,
+        seed: int,
+    ) -> None:
+        if actuation != self.actuation:
+            raise ValueError(
+                f"ProbeEncoding actuation {actuation!r} does not match "
+                f"BranchingReplay actuation {self.actuation!r}"
+            )
+        if abs(float(warmup) - float(self.warmup)) > 1e-6:
+            raise ValueError(
+                f"ProbeEncoding warmup {warmup} does not match "
+                f"BranchingReplay warmup {self.warmup}"
+            )
+        if abs(float(duration) - float(self.duration)) > 1e-6:
+            raise ValueError(
+                f"ProbeEncoding duration {duration} does not match "
+                f"BranchingReplay duration {self.duration}"
+            )
+        if int(policy.n_channels) != 4:
+            raise ValueError(
+                f"Expected 4 probe channels for BranchingReplay, got {policy.n_channels}"
+            )
+        expected_dt = self._expected_inputs_dt()
+        if abs(float(policy.dt) - expected_dt) > 1e-9:
+            raise ValueError(
+                f"Expected probe dt={expected_dt} for actuation {self.actuation!r}, "
+                f"got {policy.dt}"
+            )
+        self._bound_probe = {
+            "policy": policy,
+            "actuation": actuation,
+            "warmup": float(warmup),
+            "duration": float(duration),
+            "seed": int(seed),
+        }
 
     def setup(self, env):
+        self._bound_probe = None
         from livn.io import MEA, ComposedIO, GaussianProfile, Medium, PatternedLight
 
         if self.actuation == "electrical":
@@ -171,8 +215,22 @@ class BranchingReplay(Decoding):
             )
             env.io = ComposedIO(inputs=light, outputs=env.system.default_io())
         elif self.actuation == "somatic_current":
-            env.io = MEA.grid(
+            from livn.io import PartitionedInput, SpatialPartition
+
+            zones = SpatialPartition.from_env(
+                env, (2, 2), population="PYR", quantiles=True
+            )
+            recording_mea = MEA.grid(
                 (0.0, 1200.0, 0.0, 1200.0), shape=(4, 4), margin=0.0, z=0.0
+            )
+            env.io = ComposedIO(
+                inputs=PartitionedInput(
+                    zones,
+                    input_mode="current",
+                    channel_ids=("zone_0", "zone_1", "zone_2", "zone_3"),
+                    labels=("zone_0", "zone_1", "zone_2", "zone_3"),
+                ),
+                outputs=recording_mea,
             )
 
         if self.v_init is not None:
@@ -219,14 +277,83 @@ class BranchingReplay(Decoding):
             )
         return gathered
 
-    def __call__(self, signal, env=None) -> dict[str, Any] | None:
+    def _resolve_probe_inputs(
+        self,
+        total_duration: float,
+        *,
+        probe_inputs: Any = None,
+        inputs_dt: float | None = None,
+        probe_seed: int | None = None,
+    ) -> tuple[np.ndarray, float, int]:
+        bound = self._bound_probe
+        self._bound_probe = None
+        expected_dt = self._expected_inputs_dt()
+        if bound is not None:
+            if (
+                bound["actuation"] != self.actuation
+                or abs(float(bound["warmup"]) - float(self.warmup)) > 1e-6
+                or abs(float(bound["duration"]) - total_duration) > 1e-6
+            ):
+                raise ValueError(
+                    "Bound ProbeEncoding configuration no longer matches BranchingReplay"
+                )
+            policy = bound["policy"]
+            arr = np.asarray(policy(), dtype=np.float32)
+            dt = float(policy.dt)
+            seed = int(bound["seed"])
+        else:
+            if probe_inputs is None or inputs_dt is None or probe_seed is None:
+                raise ValueError(
+                    "BranchingReplay requires a paired ProbeEncoding or explicit "
+                    "probe_inputs, inputs_dt, and probe_seed"
+                )
+            arr = np.asarray(probe_inputs, dtype=np.float32)
+            dt = float(inputs_dt)
+            seed = int(probe_seed)
+
+        if arr.ndim != 2 or arr.shape[1] != 4:
+            raise ValueError(
+                f"Expected probe_inputs shape (T, 4), got {tuple(arr.shape)}"
+            )
+        if abs(dt - expected_dt) > 1e-9:
+            raise ValueError(
+                f"Expected inputs_dt={expected_dt} for actuation {self.actuation!r}, got {dt}"
+            )
+        expected_steps = round(total_duration / dt)
+        if arr.shape[0] != expected_steps:
+            raise ValueError(
+                f"Expected {expected_steps} probe steps for duration {total_duration} "
+                f"at dt={dt}, got {arr.shape[0]}"
+            )
+        return arr, dt, seed
+
+    def __call__(
+        self,
+        signal,
+        env=None,
+        *,
+        probe_inputs: Any = None,
+        inputs_dt: float | None = None,
+        probe_seed: int | None = None,
+    ) -> dict[str, Any] | None:
         if env is None:
+            self._bound_probe = None
             raise ValueError("BranchingReplay requires `env` to save/restore snapshots")
         if self.out_dir is None:
+            self._bound_probe = None
             raise ValueError("BranchingReplay requires `out_dir` to be set")
 
         from livn.data.rsf import store as rsf_store
         from livn.run import Run
+
+        total_duration = float(self.duration)
+        logged_duration = max(total_duration - self.warmup, 0.0)
+        resolved_inputs, resolved_dt, resolved_seed = self._resolve_probe_inputs(
+            total_duration,
+            probe_inputs=probe_inputs,
+            inputs_dt=inputs_dt,
+            probe_seed=probe_seed,
+        )
 
         comm = getattr(env, "comm", None)
         is_root = P.is_root(comm=comm)
@@ -237,32 +364,16 @@ class BranchingReplay(Decoding):
         if comm is not None:
             comm.Barrier()
 
-        total_duration = float(self.duration)
-        logged_duration = max(total_duration - self.warmup, 0.0)
-        probe_inputs, inputs_dt = _probe_schedule(
-            total_duration, actuation=self.actuation, warmup=self.warmup
-        )
+        probe_inputs, inputs_dt = resolved_inputs, resolved_dt
 
-        zone_part = None
         zone_centroids = None
         if self.actuation == "somatic_current":
-            from livn.io import MEA, ComposedIO, SpatialPartition
+            from livn.io import ComposedIO, PartitionedInput
 
-            zone_part = SpatialPartition.from_env(
-                env, (2, 2), population="PYR", quantiles=True
-            )
-            zone_centroids = zone_part.centers
-            zone_coords = np.column_stack(
-                [
-                    np.arange(len(zone_centroids), dtype=np.float64),
-                    zone_centroids,
-                    np.zeros(len(zone_centroids), dtype=np.float64),
-                ]
-            )
-            env.io = ComposedIO(
-                inputs=MEA(zone_coords, max_current_uA=max(_AMPLITUDE_NA, 1.0)),
-                outputs=env.io,
-            )
+            if isinstance(env.io, ComposedIO) and isinstance(
+                env.io.inputs, PartitionedInput
+            ):
+                zone_centroids = env.io.inputs.centers
 
         no_checkpoints = (
             self.snapshot_times is not None and len(self.snapshot_times) == 0
@@ -286,7 +397,7 @@ class BranchingReplay(Decoding):
             "amplitude": (
                 _AMPLITUDE_NA if self.actuation == "somatic_current" else None
             ),
-            "probe_seed": _SEED,
+            "probe_seed": resolved_seed,
         }
         if zone_centroids is not None:
             world_ext["zone_centroids"] = zone_centroids.tolist()
@@ -356,12 +467,7 @@ class BranchingReplay(Decoding):
         def _build_stim(arr: np.ndarray | None):
             if arr is None:
                 return None
-            if is_somatic:
-                from livn.stimulus import Stimulus
-
-                assert zone_part is not None
-                return Stimulus.from_partition(zone_part, arr, dt=inputs_dt)
-            if self.actuation == "electrical":
+            if self.actuation in ("electrical", "somatic_current"):
                 return env.cell_stimulus(arr, dt=inputs_dt)
             return env.cell_stimulus(arr)
 
@@ -453,13 +559,8 @@ class BranchingReplay(Decoding):
                     snaps.append(snap_end)
                 else:
                     env.clear(reseed=False)
-                    if is_somatic:
-                        n_pre = round(t_req / inputs_dt)
-                        pre_stim = _build_stim(probe_inputs[:n_pre])
-                    else:
-                        pre_stim = _probe_policy(
-                            t_req, actuation=self.actuation, warmup=self.warmup
-                        )
+                    n_pre = round(t_req / inputs_dt)
+                    pre_stim = _build_stim(probe_inputs[:n_pre])
                     env.run(t_req, pre_stim, **run_kwargs)
                     snaps.append(env.save_state())
 

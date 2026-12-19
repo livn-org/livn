@@ -72,10 +72,10 @@ recording = load("sessions/stimulated-1").recording
 recording.channel_descriptions()  # all signal rows, ordered IDs, positions in µm, bad flags
 recording.stimulus_channels()      # the channels, the columns of inputs()
 recording.inputs(0, 0, 1000)       # fractions of full scale, [frames, channels]
-recording.inputs(0, 0, 1000, physical=True)  # mW/mm2 and uA (cathodic negative)
+recording.inputs(0, 0, 1000, physical=True)  # mW/mm2, uA (cathodic negative), or signed nA
 recording.stimulus_full_scales()   # {id: {"units", "value", ...}}
-recording.stim_events()            # the delivered edges
-recording.stimulus_io()            # PatternedLight / MEA / InputDevices of the channels
+recording.stim_events()            # the delivered neutral edges (empty for PartitionedInput)
+recording.stimulus_io()            # PatternedLight / MEA / PartitionedInput / InputDevices
 ```
 
 When a channel's calibration (`recording.stimulus_calibrations()`) states a `latency_ms` from the delivered edge to the sample, `inputs(..., latency=True)` applies it, and so do [windows](/optimization/fit#windows-of-a-recording) read with `inputs=True`.

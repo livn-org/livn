@@ -352,7 +352,11 @@ def evaluate_paired_ipc(
         obs = np.asarray(binned.values, dtype=np.float32).T
         if keep_idx is not None:
             obs = obs[:, keep_idx]
-        act = livn.data.bin_inputs(rec, bin_size, spatial=True, bounds=grid.bounds)
+        assert grid.bounds is not None
+        rec_inputs = livn.data.bin_inputs(rec, bin_size)
+        from benchmarks.worlds.inputs import worlds_scale
+
+        act = rec_inputs.spatial(grid.bounds, scale=worlds_scale(rec_inputs))
         symbols = np.asarray(rec_entry["symbols"], dtype=np.float64)
 
         x_sym = _symbol_response_vectors(

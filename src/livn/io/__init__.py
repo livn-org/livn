@@ -33,6 +33,7 @@ from livn.io.medium import (
     PointSource,
 )
 from livn.io.optical import LightArray, PatternedLight
+from livn.io.partitioned import PartitionedInput
 from livn.io.recording import Chain, ExtracellularPotential, LightArtifact, Sum
 from livn.io.transfer import FIR, Bandpass, ElectrodeRC, Noise, Transfer
 
@@ -60,6 +61,7 @@ __all__ = [
     "Noise",
     "OpticalMedium",
     "Partition",
+    "PartitionedInput",
     "PatternedLight",
     "PointSource",
     "SpatialPartition",
