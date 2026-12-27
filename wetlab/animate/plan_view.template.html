@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wet lab plan, animated</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f6f4,#13171c);--ink:light-dark(#1f2937,#e8eaed);--mute:light-dark(#5b6472,#a3aab3);--card:light-dark(#ffffff,#1f252c);--rail:light-dark(#dde1e6,#2b323a);--edge:light-dark(#aab1bb,#4a5562);--band:light-dark(#ecedf0,#1a1f25);--track:light-dark(#e5e7eb,#38414b);--n:light-dark(#a9bde3,#3d5a8c);--s:light-dark(#e3bf9e,#8a5a32);--btn:light-dark(#ffffff,#1f252c);--warn:light-dark(#c81e1e,#f87171)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+#view3d{position:relative;width:100%;aspect-ratio:16/9;max-height:74vh;min-height:320px;border-radius:12px;overflow:hidden;background:#dfe3e7;touch-action:none}
+#view3d canvas{display:block}
+#load3d{position:absolute;inset:0;display:grid;place-items:center;margin:0;color:#5b6472;font-size:15px}
+.labels3d{position:absolute;inset:0;pointer-events:none}
+.il{font:600 12px/1.3 Inter,system-ui,sans-serif;background:rgba(255,255,255,.92);color:#1f2937;padding:4px 8px;border-radius:7px;box-shadow:0 1px 4px rgba(0,0,0,.2);white-space:nowrap}
+.il .ro{color:#5b6472;font-weight:400}.il .st{font-weight:400}.il .wt{color:#c81e1e}.il .wt:empty{display:none}
+.pl{font:700 10px Inter,system-ui,sans-serif;background:#334155;color:#fff;padding:1px 5px;border-radius:4px}
+.ml{font:700 12px Inter,system-ui,sans-serif;color:#fff;padding:2px 7px;border-radius:5px}
+.tip3d{color:var(--mute);font-size:13px;margin:6px 0 0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:24px 16px 40px}
+h1{font-size:34px;line-height:1.05;margin:0 0 6px}
+h2{font-size:17px;margin:28px 0 8px}
+.sub,.note{color:var(--mute);font-size:14px;margin:0}
+.note{margin-top:14px}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:18px 0 10px}
+button{font:600 15px Inter,system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--edge);background:var(--btn);color:var(--ink);cursor:pointer}
+button.main{background:var(--ink);color:var(--bg);border-color:var(--ink);min-width:92px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+select{font:16px Inter,system-ui,sans-serif;min-height:44px;padding:0 10px;border-radius:8px;border:1px solid var(--edge);background:var(--btn);color:var(--ink)}
+label{font-size:15px;font-weight:600}
+#pickbar{margin-bottom:0}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #1f5fbf;outline-offset:2px}
+.speeds{display:flex;flex-wrap:wrap;gap:6px}
+.slide{flex:1 1 240px;display:flex;align-items:center;gap:12px}
+input[type=range]{flex:1;height:44px;accent-color:var(--ink)}
+#time{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:15px}
+svg{display:block;width:100%;height:auto}
+svg text{fill:var(--ink);font-family:Inter,system-ui,sans-serif}
+.cap{font-size:14px;font-weight:600}.cap.n{fill:#1f5fbf}.cap.s{fill:#b45309}
+.small{font-size:12.5px}.mute{fill:var(--mute)}.name{font-size:17px;font-weight:700}
+.rail{fill:var(--rail);stroke:var(--edge)}.lane{stroke:var(--edge);stroke-dasharray:4 4}
+.card{fill:var(--card)}.track{fill:var(--track)}.port{fill:#5b6472}
+.tok{fill:#475569}.toktext{fill:#ffffff!important;font-size:11px;font-weight:700}.tokbar{fill:#86efac}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:14px;height:14px;border-radius:3px;display:inline-block;border:1px solid transparent}
+.band{fill:var(--band)}.rowname{font-size:12.5px;font-weight:600}.axis{font-size:11px;fill:var(--mute)}
+.blocktext{font-size:11px;font-weight:700}.head{stroke:var(--ink);stroke-width:2}
+.wait{font-size:12px;font-weight:600;fill:var(--warn)!important}
+.dep{fill:none;stroke:var(--ink);stroke-width:1.2;opacity:.2}.dep.k0{stroke-dasharray:2 3}.dep.k2{stroke-dasharray:7 3}
+.dep.on{opacity:.85;stroke-width:1.8}.dep.wait{stroke:var(--warn);opacity:1;stroke-width:2}
+.ah{fill:var(--ink)}.ahw{fill:var(--warn)}
+.legend svg{display:inline-block;width:30px;height:10px}.legend .dep{opacity:.9;stroke-width:1.8}
+</style>
+</head>
+<body>
+<main>
+<h1>Wet lab plan, animated</h1>
+<p class="sub" id="sub"></p>
+<div class="bar" id="pickbar" hidden>
+<label for="pick">Instance and planner</label>
+<select id="pick"></select>
+</div>
+<div class="bar">
+<button class="main" id="play" type="button">Play</button>
+<button id="restart" type="button">Restart</button>
+<div class="speeds" role="group" aria-label="Playback speed">
+<button type="button" data-speed="0.5" aria-pressed="false">0.5×</button>
+<button type="button" data-speed="1" aria-pressed="true">1×</button>
+<button type="button" data-speed="2" aria-pressed="false">2×</button>
+<button type="button" data-speed="4" aria-pressed="false">4×</button>
+</div>
+<div class="slide"><input id="seek" type="range" min="0" step="0.05" value="0" aria-label="Time in ticks"><span id="time"></span></div>
+</div>
+<div class="bar" id="viewbar">
+<div class="speeds" role="group" aria-label="View">
+<button type="button" data-view="3d" aria-pressed="true">3D lab</button>
+<button type="button" data-view="top" aria-pressed="false">Top view</button>
+</div>
+<div class="speeds" id="cams" role="group" aria-label="Camera">
+<button type="button" data-cam="overview" aria-pressed="true">Overview</button>
+<button type="button" data-cam="north" aria-pressed="false">North side</button>
+<button type="button" data-cam="south" aria-pressed="false">South side</button>
+<button type="button" data-cam="m1" aria-pressed="false">Follow M1</button>
+<button type="button" data-cam="m2" aria-pressed="false">Follow M2</button>
+</div>
+</div>
+<div id="view3d" role="img" aria-label="3D view of the lab: two manipulators on a rail between glass incubators on the north and south sides"><p id="load3d">Loading the 3D lab…</p></div>
+<p class="tip3d" id="tip3d">Drag to orbit, scroll or pinch to zoom. Motions inside an action are illustrative; the plan fixes when each action runs.</p>
+<p class="note" id="msg3d" hidden></p>
+<svg id="lab" hidden viewBox="0 0 1200 468" role="img" aria-label="Top view of the lab: two manipulators on a rail between four incubators on the north side and four on the south side"></svg>
+<h2>Schedule</h2>
+<div class="legend">
+<span><i style="background:#0e7490"></i>M media change</span>
+<span><i style="background:#be185d"></i>R replace cells</span>
+<span><i style="background:#7c3aed"></i>S stimulate</span>
+<span><i style="background:#bef264;border-color:#65a30d"></i>T move cells to the next incubator</span>
+<span><i style="background:#d1d5db;border-color:#9ca3af"></i>carriage move</span>
+</div>
+<div class="legend" style="margin-top:6px">
+<span><svg viewBox="0 0 30 10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" class="dep k0"/></svg>waits inside a culture</span>
+<span><svg viewBox="0 0 30 10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" class="dep k1"/></svg>waits for another culture on its side</span>
+<span><svg viewBox="0 0 30 10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" class="dep k2"/></svg>waits for a culture on the other side</span>
+<span><svg viewBox="0 0 30 10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" class="dep wait"/></svg>a step held up by it now</span>
+</div>
+<svg id="gantt" role="img" aria-label="Schedule of every manipulator and incubator over time"></svg>
+<p class="note" id="note"></p>
+</main>
+<script>
+{
+const DATA = /*__DATA__*/ null;
+const SETS = DATA.sets || [DATA];
+let D = SETS[DATA.first || 0], M;
+const NS = 'http://www.w3.org/2000/svg';
+const CW = 180, CH = 112, NT = 40, RH = 56;
+const RT = NT + CH + 68, ST = RT + RH + 68;
+const CAR_W = 72, CAR_H = 22, GRIP_W = 28, GRIP_H = 8, STUB = 6, REACH = 51;
+const TW = 34, TH = 20, GRAB = 0.6, RATE = 3;
+const PX = 64, PW = 1136, ROW = 22;
+const slotX = (k) => 240 + 240 * (k - 1);
+const smooth = (u) => u * u * (3 - 2 * u);
+const MAN = {
+  m1: { name: 'M1', color: '#1f5fbf', north: true, top: RT + 3 },
+  m2: { name: 'M2', color: '#b45309', north: false, top: RT + 31 },
+};
+const STEP_ARG = { 'change-media': 4, 'replace-cells': 4, 'stimulate': 2 };
+const KIND = {
+  'stimulate': { word: 'stimulating', fill: '#7c3aed', letter: 'S', fg: '#ffffff', edge: '#7c3aed' },
+  'change-media': { word: 'media change', fill: '#0e7490', letter: 'M', fg: '#ffffff', edge: '#0e7490' },
+  'replace-cells': { word: 'replacing cells', fill: '#be185d', letter: 'R', fg: '#ffffff', edge: '#be185d' },
+  'transfer-cells': { word: 'moving cells', fill: '#bef264', letter: 'T', fg: '#1f2937', edge: '#65a30d' },
+  'move': { word: 'moving', fill: '#d1d5db', letter: '', fg: '#1f2937', edge: '#9ca3af' },
+};
+
+function build(D) {
+  const slotNum = (s) => parseInt(String(s).replace('slot', ''), 10);
+  const Q = D.ticks.transfer / 4;
+  const acts = D.plan.map((r) => {
+    const a = { s: r[0], d: r[1], e: r[0] + r[1], name: r[2], args: r[3], robots: r[4] };
+    if (a.name === 'move') { a.m = a.args[0]; a.from = slotNum(a.args[1]); a.to = slotNum(a.args[2]); }
+    else if (a.name === 'change-media' || a.name === 'replace-cells') { a.m = a.args[0]; a.inc = a.args[1]; a.c = a.args[3]; }
+    else if (a.name === 'stimulate') { a.inc = a.args[0]; a.c = a.args[1]; }
+    else if (a.name === 'transfer-cells') {
+      a.m = a.args[0]; a.c = a.args[1]; a.i = a.args[2]; a.j = a.args[3];
+      a.from = slotNum(a.args[4]); a.to = slotNum(a.args[5]); a.slide = a.d - 4 * Q;
+    }
+    if (a.name in STEP_ARG) a.t = a.args[STEP_ARG[a.name]];
+    return a;
+  });
+  const man = { m1: { motions: [], ext: [] }, m2: { motions: [], ext: [] } };
+  const cults = D.cultures.map((c, index) => ({ name: c.name, at: c.at, steps: c.steps, index, transfers: [], doneAt: [] }));
+  const byName = {};
+  cults.forEach((c) => { byName[c.name] = c; });
+  for (const a of acts) {
+    if (a.name === 'move') {
+      man[a.m].motions.push({ t0: a.s, t1: a.e, x0: slotX(a.from), x1: slotX(a.to) });
+    } else if (a.name === 'change-media' || a.name === 'replace-cells') {
+      const r = Math.min(2, a.d / 4);
+      man[a.m].ext.push({ t0: a.s, t1: a.s + r, e0: 0, e1: 1 }, { t0: a.s + r, t1: a.e - r, e0: 1, e1: 1 },
+        { t0: a.e - r, t1: a.e, e0: 1, e1: 0 });
+      byName[a.c].doneAt.push(a.e);
+    } else if (a.name === 'stimulate') {
+      byName[a.c].doneAt.push(a.e);
+    } else if (a.name === 'transfer-cells') {
+      man[a.m].motions.push({ t0: a.s + 2 * Q, t1: a.s + 2 * Q + a.slide, x0: slotX(a.from), x1: slotX(a.to) });
+      man[a.m].ext.push(
+        { t0: a.s, t1: a.s + Q, e0: 0, e1: 1 }, { t0: a.s + Q, t1: a.s + 2 * Q, e0: 1, e1: 0 },
+        { t0: a.s + 2 * Q + a.slide, t1: a.s + 3 * Q + a.slide, e0: 0, e1: 1 },
+        { t0: a.s + 3 * Q + a.slide, t1: a.e, e0: 1, e1: 0 });
+      a.carry = [a.s + Q, a.s + 3 * Q + a.slide];
+      byName[a.c].transfers.push(a);
+    }
+  }
+  const byStart = (p, q) => p.t0 - q.t0;
+  for (const k of Object.keys(man)) { man[k].motions.sort(byStart); man[k].ext.sort(byStart); }
+  cults.forEach((c) => { c.transfers.sort((p, q) => p.s - q.s); c.doneAt.sort((p, q) => p - q); });
+  const incs = [];
+  for (const side of ['n', 's']) {
+    for (let k = 1; k <= D.slots; k++) {
+      incs.push({ name: side + k, side, k, left: slotX(k) - CW / 2, top: side === 'n' ? NT : ST, role: D.roles[k - 1] });
+    }
+  }
+  const byInc = {};
+  incs.forEach((i) => { byInc[i.name] = acts.filter((a) => a.robots.indexOf(i.name) >= 0); });
+  const agents = ['m1', 'm2'].concat(incs.map((i) => i.name));
+  const stepAct = {};
+  acts.forEach((a) => { if (a.t) stepAct[a.t] = a; });
+  const edges = (D.edges || []).map((e) => ({ p: e[0], s: e[1], k: e[2], pa: stepAct[e[0]], sa: stepAct[e[1]] }))
+    .filter((e) => e.pa && e.sa);
+  const into = {};
+  edges.forEach((e) => { (into[e.s] = into[e.s] || []).push(e); });
+  const stepsAt = {};
+  Object.keys(D.steps || {}).forEach((id) => { (stepsAt[D.steps[id].inc] = stepsAt[D.steps[id].inc] || []).push(id); });
+  return { acts, man, cults, byName, incs, byInc, agents, stepAct, edges, into, stepsAt };
+}
+
+function carriageX(mk, t) {
+  let x = slotX(D.start[mk]);
+  for (const mo of M.man[mk].motions) {
+    if (t < mo.t0) return x;
+    if (t >= mo.t1) { x = mo.x1; continue; }
+    return mo.x0 + (mo.x1 - mo.x0) * smooth((t - mo.t0) / (mo.t1 - mo.t0));
+  }
+  return x;
+}
+
+function extension(mk, t) {
+  for (const g of M.man[mk].ext) {
+    if (t >= g.t0 && t < g.t1) return g.e0 + (g.e1 - g.e0) * ((t - g.t0) / (g.t1 - g.t0));
+  }
+  return 0;
+}
+
+function armPose(mk, t) {
+  const A = MAN[mk], e = extension(mk, t), x = carriageX(mk, t), len = STUB + REACH * e;
+  let barTop, gripTop;
+  if (A.north) { barTop = A.top - len; gripTop = barTop - GRIP_H; } else { barTop = A.top + CAR_H; gripTop = barTop + len; }
+  return { x, len, barTop, gripTop, cy: gripTop + GRIP_H / 2 };
+}
+
+function locate(cu, t) {
+  let home = cu.at;
+  for (const tr of cu.transfers) {
+    const c0 = tr.carry[0], c1 = tr.carry[1];
+    if (t < c0 - GRAB) return { home, mode: 'in' };
+    if (t < c0) return { home, mode: 'grab', tr, u: (t - (c0 - GRAB)) / GRAB };
+    if (t < c1) return { home: null, mode: 'carried', tr };
+    home = tr.j;
+    if (t < c1 + GRAB) return { home, mode: 'drop', tr, u: (t - c1) / GRAB };
+  }
+  return { home, mode: 'in' };
+}
+
+const el = (tag, attrs, parent, text) => {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+};
+
+const lab = document.getElementById('lab'), gantt = document.getElementById('gantt');
+let incEls, manEls, tokEls, blockEls, depEls, head, ppt;
+function mount(index) {
+D = SETS[index];
+M = build(D);
+lab.textContent = '';
+gantt.textContent = '';
+lab.setAttribute('viewBox', `0 0 1200 ${ST + CH + 12}`);
+el('text', { x: 150, y: 28, class: 'cap n' }, lab, 'North side, manipulator M1');
+el('text', { x: 150, y: ST - 12, class: 'cap s' }, lab, 'South side, manipulator M2');
+el('rect', { x: 64, y: RT, width: 1072, height: RH, rx: 8, class: 'rail' }, lab);
+el('line', { x1: 72, x2: 1128, y1: RT + 28, y2: RT + 28, class: 'lane' }, lab);
+el('text', { x: 64, y: RT + RH + 18, class: 'small mute' }, lab, 'Rail');
+incEls = M.incs.map((inc) => {
+  const g = el('g', { transform: `translate(${inc.left},${inc.top})` }, lab);
+  const card = el('rect', { width: CW, height: CH, rx: 10, class: 'card' }, g);
+  el('text', { x: 12, y: 25, class: 'name' }, g, inc.name.toUpperCase());
+  el('text', { x: 46, y: 25, class: 'small mute' }, g, inc.role);
+  const status = el('text', { x: 12, y: 45, class: 'small' }, g, 'idle');
+  el('rect', { x: 12, y: 52, width: 152, height: 4, rx: 2, class: 'track' }, g);
+  const fill = el('rect', { x: 12, y: 52, width: 0, height: 4, rx: 2 }, g);
+  const wait = el('text', { x: 12, y: 71, class: 'wait' }, g, '');
+  el('rect', { x: 68, y: inc.side === 'n' ? CH - 4 : -4, width: 44, height: 8, rx: 3, class: 'port' }, g);
+  return { inc, card, status, fill, wait };
+});
+manEls = ['m1', 'm2'].map((mk) => ({
+  mk,
+  bar: el('rect', { width: 8, fill: MAN[mk].color }, lab),
+  grip: el('rect', { width: GRIP_W, height: GRIP_H, rx: 2, fill: MAN[mk].color }, lab),
+}));
+manEls.forEach((m) => {
+  m.car = el('rect', { y: MAN[m.mk].top, width: CAR_W, height: CAR_H, rx: 4, fill: MAN[m.mk].color }, lab);
+  m.label = el('text', { y: MAN[m.mk].top + 15, 'text-anchor': 'middle', class: 'toktext' }, lab, MAN[m.mk].name);
+});
+tokEls = M.cults.map((cu) => {
+  const g = el('g', {}, lab);
+  el('rect', { width: TW, height: TH, rx: 5, class: 'tok' }, g);
+  el('text', { x: TW / 2, y: 14, 'text-anchor': 'middle', class: 'toktext' }, g, cu.name);
+  const bar = el('rect', { y: TH - 3, height: 3, width: 0, class: 'tokbar' }, g);
+  return { cu, g, bar };
+});
+
+const GH = M.agents.length * ROW + 26;
+gantt.setAttribute('viewBox', `0 0 1200 ${GH}`);
+ppt = PW / D.makespan;
+M.agents.forEach((ag, i) => {
+  if (i % 2 === 0) el('rect', { x: 0, y: i * ROW, width: 1200, height: ROW, class: 'band' }, gantt);
+  el('text', { x: 6, y: i * ROW + 15, class: 'rowname' }, gantt, ag.toUpperCase());
+});
+blockEls = [];
+M.agents.forEach((ag, i) => {
+  M.acts.filter((a) => a.robots.indexOf(ag) >= 0).forEach((a) => {
+    const K = KIND[a.name], x = PX + a.s * ppt, w = Math.max(3, a.d * ppt - 1);
+    const r = el('rect', { x, y: i * ROW + 3, width: w, height: 16, rx: 3, fill: K.fill, stroke: K.edge }, gantt);
+    const st = a.t && D.steps ? D.steps[a.t] : null;
+    const word = st && w >= 40 ? st.label : (w >= 14 ? K.letter : '');
+    if (word) el('text', { x: x + w / 2, y: i * ROW + 15, 'text-anchor': 'middle', class: 'blocktext', style: `fill:${K.fg}` }, gantt, word);
+    const waitsFor = st ? st.preds.map((q) => D.steps[q].label) : [];
+    el('title', {}, r, (st ? `${K.word} ${st.label}` : a.name === 'transfer-cells' ? `moving ${a.c} ${a.i}→${a.j}` : K.word)
+      + `, ticks ${a.s}–${a.e}` + (waitsFor.length ? `, waits for ${waitsFor.join(', ')}` : ''));
+    blockEls.push({ a, r, edge: K.edge });
+  });
+});
+const defs = el('defs', {}, gantt);
+for (const [id, cls] of [['ah', 'ah'], ['ahw', 'ahw']]) {
+  const mk = el('marker', { id, viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 7, markerHeight: 7,
+    orient: 'auto', markerUnits: 'userSpaceOnUse' }, defs);
+  el('path', { d: 'M0,0 L8,4 L0,8 z', class: cls }, mk);
+}
+const rowOf = {};
+M.agents.forEach((ag, i) => { rowOf[ag] = i; });
+const depLayer = el('g', {}, gantt);
+depEls = M.edges.map((e) => {
+  const yb = rowOf[e.pa.inc] * ROW + ROW / 2, ya = rowOf[e.sa.inc] * ROW + ROW / 2;
+  const xb = PX + e.pa.e * ppt, xa = PX + e.sa.s * ppt;
+  let d;
+  if (yb === ya) {
+    const lift = Math.min(ROW * 0.8, 5 + (xa - xb) * 0.12);
+    d = `M${xb - 2},${yb - 8} C${xb + 2},${yb - 8 - lift} ${xa - 2},${ya - 8 - lift} ${xa + 2},${ya - 8}`;
+  } else {
+    const dx = Math.max(10, Math.min(40, (xa - xb) / 2));
+    d = `M${xb},${yb} C${xb + dx},${yb} ${xa - dx},${ya} ${xa},${ya}`;
+  }
+  return { e, key: e.p + '|' + e.s, path: el('path', { d, class: `dep k${e.k}`, 'marker-end': 'url(#ah)' }, depLayer) };
+});
+for (let k = 0; k <= D.makespan; k += 10) el('text', { x: PX + k * ppt, y: GH - 6, 'text-anchor': 'middle', class: 'axis' }, gantt, String(k));
+head = el('line', { y1: 0, y2: M.agents.length * ROW, class: 'head' }, gantt);
+$('sub').textContent = D.subtitle;
+$('note').textContent = D.note;
+seekEl.max = D.makespan;
+if (window.lab3d) window.lab3d.mount();
+}
+
+const $ = (id) => document.getElementById(id);
+const seekEl = $('seek');
+
+function draw(t) {
+  const st3 = {};
+  for (const ie of incEls) {
+    let a = null;
+    for (const x of M.byInc[ie.inc.name]) { if (t >= x.s && t < x.e) { a = x; break; } }
+    const K = a ? KIND[a.name] : null;
+    ie.status.textContent = !a ? 'idle' : a.name === 'transfer-cells' ? a.c + (ie.inc.name === a.i ? ' leaving' : ' arriving') : K.word + ' ' + a.c;
+    ie.status.style.fill = a ? (a.name === 'transfer-cells' ? '' : K.fill) : '';
+    ie.status.classList.toggle('mute', !a);
+    ie.card.style.stroke = a ? K.edge : `var(--${ie.inc.side})`;
+    ie.card.style.strokeWidth = a ? 3 : 1.5;
+    ie.fill.setAttribute('width', a ? 152 * ((t - a.s) / a.d) : 0);
+    ie.fill.style.fill = a ? K.fill : 'none';
+    st3[ie.inc.name] = { status: ie.status.textContent, color: a && a.name !== 'transfer-cells' ? K.fill : '', wait: '' };
+  }
+  const poses = {};
+  for (const m of manEls) {
+    const p = poses[m.mk] = armPose(m.mk, t);
+    m.bar.setAttribute('x', p.x - 4); m.bar.setAttribute('y', p.barTop); m.bar.setAttribute('height', p.len);
+    m.grip.setAttribute('x', p.x - GRIP_W / 2); m.grip.setAttribute('y', p.gripTop);
+    m.car.setAttribute('x', p.x - CAR_W / 2); m.label.setAttribute('x', p.x);
+  }
+  const homes = tokEls.map((te) => locate(te.cu, t));
+  const slot = {}, count = {};
+  homes.forEach((h, i) => { if (h.home) { count[h.home] = (count[h.home] || 0) + 1; slot[i] = count[h.home] - 1; } });
+  const card = (name, idx) => {
+    const inc = M.incs.find((x) => x.name === name);
+    return { x: inc.left + 14 + (idx % 4) * 39 + TW / 2, y: inc.top + 80 + Math.floor(idx / 4) * 24 + TH / 2 };
+  };
+  tokEls.forEach((te, i) => {
+    const h = homes[i];
+    let p;
+    if (h.mode === 'in') p = card(h.home, slot[i]);
+    else if (h.mode === 'carried') { const g = armPose(h.tr.m, t); p = { x: g.x, y: g.cy }; }
+    else if (h.mode === 'grab') {
+      const a = card(h.home, slot[i]), g = armPose(h.tr.m, h.tr.carry[0]);
+      p = { x: a.x + (g.x - a.x) * h.u, y: a.y + (g.cy - a.y) * h.u };
+    } else {
+      const b = card(h.home, slot[i]), g = armPose(h.tr.m, h.tr.carry[1]);
+      p = { x: g.x + (b.x - g.x) * h.u, y: g.cy + (b.y - g.cy) * h.u };
+    }
+    te.g.setAttribute('transform', `translate(${p.x - TW / 2},${p.y - TH / 2})`);
+    let done = 0;
+    for (const x of te.cu.doneAt) { if (x <= t) done++; }
+    te.bar.setAttribute('width', TW * done / Math.max(1, te.cu.steps));
+  });
+  const held = new Set(), why = {};
+  for (const ie of incEls) {
+    const lines = [];
+    for (const id of M.stepsAt[ie.inc.name] || []) {
+      const a = M.stepAct[id], st = D.steps[id];
+      if (!a || a.s <= t) continue;
+      const where = homes[M.byName[st.culture].index];
+      if (where.mode !== 'in' || where.home !== ie.inc.name) continue;
+      const edges = M.into[id] || [];
+      if (edges.some((e) => e.k === 0 && e.pa.e > t)) continue;
+      const open = edges.filter((e) => e.k > 0 && e.pa.e > t);
+      if (!open.length) continue;
+      open.forEach((e) => held.add(e.p + '|' + e.s));
+      lines.push(`${st.label} waits for ${D.steps[open[0].p].label}${open.length > 1 ? ' +' + (open.length - 1) : ''}`);
+    }
+    ie.wait.textContent = lines.length ? lines[0] : '';
+    st3[ie.inc.name].wait = ie.wait.textContent;
+  }
+  for (const de of depEls) {
+    const w = held.has(de.key), on = t >= de.e.sa.s && t < de.e.sa.e;
+    de.path.setAttribute('class', `dep k${de.e.k}${w ? ' wait' : on ? ' on' : ''}`);
+    de.path.setAttribute('marker-end', w ? 'url(#ahw)' : 'url(#ah)');
+  }
+  for (const b of blockEls) {
+    const on = t >= b.a.s && t < b.a.e;
+    b.r.setAttribute('stroke', on ? 'currentColor' : b.edge);
+    b.r.setAttribute('stroke-width', on ? 2.5 : 1);
+  }
+  const hx = PX + t * ppt;
+  head.setAttribute('x1', hx); head.setAttribute('x2', hx);
+  seekEl.value = t;
+  $('time').textContent = 't = ' + t.toFixed(1) + ' / ' + D.makespan;
+  window.labCore.status = st3;
+  if (window.lab3d) window.lab3d.update(t);
+}
+
+const clock = { t: 0, playing: false, speed: 1, last: 0, raf: 0 };
+const playBtn = $('play');
+function label() { playBtn.textContent = clock.playing ? 'Pause' : (clock.t >= D.makespan ? 'Replay' : 'Play'); }
+function stop() { clock.playing = false; clock.last = 0; cancelAnimationFrame(clock.raf); label(); }
+function tick(ts) {
+  if (!clock.playing) return;
+  if (clock.last) clock.t = Math.min(D.makespan, clock.t + ((ts - clock.last) / 1000) * RATE * clock.speed);
+  clock.last = ts;
+  draw(clock.t);
+  if (clock.t >= D.makespan) { stop(); return; }
+  clock.raf = requestAnimationFrame(tick);
+}
+playBtn.addEventListener('click', () => {
+  if (clock.playing) { stop(); return; }
+  if (clock.t >= D.makespan) clock.t = 0;
+  clock.playing = true; clock.last = 0; label();
+  clock.raf = requestAnimationFrame(tick);
+});
+$('restart').addEventListener('click', () => { stop(); clock.t = 0; draw(0); label(); });
+seekEl.addEventListener('input', () => { stop(); clock.t = parseFloat(seekEl.value) || 0; draw(clock.t); label(); });
+document.querySelectorAll('[data-speed]').forEach((b) => b.addEventListener('click', () => {
+  clock.speed = parseFloat(b.dataset.speed);
+  document.querySelectorAll('[data-speed]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+}));
+const view = { mode: '3d', cam: 'overview', failed: false };
+function setView(mode) {
+  view.mode = mode;
+  document.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === mode)));
+  $('view3d').hidden = mode !== '3d';
+  $('cams').hidden = mode !== '3d';
+  $('tip3d').hidden = mode !== '3d';
+  lab.toggleAttribute('hidden', mode === '3d');  // an SVG element has no hidden property
+  if (window.lab3d) window.lab3d.setActive(mode === '3d');
+}
+function setCam(name) {
+  view.cam = name;
+  document.querySelectorAll('[data-cam]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cam === name)));
+  if (window.lab3d) window.lab3d.camera(name);
+}
+window.labCore = {
+  state: () => ({ D, M, t: clock.t }),
+  status: {},
+  redraw: () => draw(clock.t),
+  fallback(why) {
+    if (view.failed) return;
+    view.failed = true;
+    $('msg3d').textContent = why;
+    $('msg3d').hidden = false;
+    $('viewbar').hidden = true;
+    setView('top');
+  },
+};
+document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+document.querySelectorAll('[data-cam]').forEach((b) => b.addEventListener('click', () => setCam(b.dataset.cam)));
+setTimeout(() => { if (!window.lab3d) window.labCore.fallback('The 3D lab could not load here, so the top view is shown.'); }, 15000);
+const pick = $('pick');
+SETS.forEach((x, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = x.title || x.subtitle; pick.appendChild(o); });
+$('pickbar').hidden = SETS.length < 2;
+pick.addEventListener('change', () => { stop(); mount(+pick.value); clock.t = 0; draw(0); label(); });
+const fromHash = /^#at-(\d+(?:\.\d+)?)$/.exec(location.hash);
+const start = (saved) => {
+  const index = saved && Number.isInteger(saved.set) && saved.set < SETS.length ? saved.set : (DATA.first || 0);
+  if (saved && saved.view === 'top') setView('top');
+  pick.value = String(index);
+  mount(index);
+  clock.t = fromHash ? Math.min(D.makespan, parseFloat(fromHash[1])) : Math.min(D.makespan, (saved && saved.t) || 0);
+  draw(clock.t); label();
+};
+start({});
+}
+</script>
+<script type="module">
+/*__LAB3D__*/
+</script>
+</body>
+</html>

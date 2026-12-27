@@ -1,0 +1,11 @@
+{
+  "name": "wet-lab-tiny",
+  "note": "One culture, two steps. By hand: media change 6 + transfer 8 + 1 for the slot + stimulation 5 = 20 ticks.",
+  "per_side": 4,
+  "roles": ["r1", "r2", "r3", "r4"],
+  "ticks": {"per_slot": 1, "media": 6, "replace": 8, "stim": 5, "transfer": 8},
+  "start": {"m1": "slot1", "m2": "slot1"},
+  "cultures": [
+    {"name": "c1", "at": "n1", "steps": [{"kind": "media", "role": "r1"}, {"kind": "stim", "role": "r2", "after": 0}]}
+  ]
+}

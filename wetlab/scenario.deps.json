@@ -1,0 +1,9 @@
+{
+  "name": "wet-lab-waits",
+  "note": "Random test instance with waits inside cultures, between cultures and across the two sides. Not a proposed protocol. The transfer time reuses the replacement time.",
+  "per_side": 4,
+  "roles": ["r1", "r2", "r3", "r4"],
+  "ticks": {"per_slot": 1, "media": 6, "replace": 8, "stim": 5, "transfer": 8},
+  "start": {"m1": "slot1", "m2": "slot1"},
+  "random": {"seed": 1, "per_side": 4, "length": [3, 5], "branch": 0.3, "join": 0.3, "cross_culture": 3, "cross_side": 4}
+}
